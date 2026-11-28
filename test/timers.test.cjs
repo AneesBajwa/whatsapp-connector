@@ -2,8 +2,10 @@
 /**
  * The listener runs on events, not clocks: the store is saved when it
  * changes, expiry fires at each prompt's own deadline, the WhatsApp version
- * is refreshed on reconnect, and the one periodic timer left is the
- * lifecycle heartbeat. Stubbed library, temp folders, no WhatsApp.
+ * is refreshed on reconnect, and the two periodic timers left are the
+ * lifecycle heartbeat and the buffer watch (which releases events Baileys
+ * 7.0.0-rc14 holds back past its own 30 s safety flush). Stubbed library,
+ * temp folders, no WhatsApp.
  */
 
 const test = require('node:test');
@@ -57,7 +59,7 @@ function storeMtime(kit) {
 
 // ---------------------------------------------------------------- no silent timers
 
-test('timers: setInterval is used only for the lifecycle heartbeat', () => {
+test('timers: setInterval is used only for the lifecycle heartbeat and the buffer watch', () => {
   const found = [];
   for (const sub of ['bin', 'lib']) {
     for (const name of fs.readdirSync(path.join(KIT_ROOT, sub))) {
@@ -68,8 +70,9 @@ test('timers: setInterval is used only for the lifecycle heartbeat', () => {
       });
     }
   }
-  assert.equal(found.length, 1, `setInterval calls: ${found.join(', ')}`);
-  assert.match(found[0], /^lib\/lifecycle\.cjs:/);
+  assert.equal(found.length, 2, `setInterval calls: ${found.join(', ')}`);
+  assert.ok(found.some((f) => f.startsWith('lib/lifecycle.cjs:')), `heartbeat missing: ${found.join(', ')}`);
+  assert.ok(found.some((f) => f.startsWith('lib/runtime.cjs:')), `buffer watch missing: ${found.join(', ')}`);
   assert.match(fs.readFileSync(path.join(KIT_ROOT, 'lib', 'lifecycle.cjs'), 'utf8'), /HEARTBEAT_MS\s*=\s*60\s*\*\s*1000|HEARTBEAT_MS\s*=\s*60000/);
 });
 

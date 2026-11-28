@@ -46,6 +46,7 @@ const { createLifecycle, writeEvent } = require('../lib/lifecycle.cjs');
 const { createDelivery, ledgerSummary, ledgerReport } = require('../lib/delivery.cjs');
 const { onCreated } = require('../lib/request-files.cjs');
 const { enableAutoFlush } = require('../lib/message-store.cjs');
+const { writeAlert } = require('../lib/alerts.cjs');
 const ipc = require('../lib/ipc.cjs');
 
 const ROOT = path.join(__dirname, '..');
@@ -59,6 +60,12 @@ const MISSED_QUIET_MS = 5000;
 const MISSED_MAX_WAIT_MS = 3 * 60000;
 const STOP_WAIT_MS = 5000;
 const STOP_FLUSH_MS = 2000;
+// Prompts can arrive through history sync (messaging-history.set), never as
+// 'messages': the store is scanned this long after a history batch (batches
+// arriving meanwhile ride along).
+const HISTORY_SCAN_DELAY_MS = 2000;
+// And once more after each connect, past Baileys' 30 s event-buffer window.
+const POST_OPEN_SCAN_MS = 35000;
 const EXIT_ANOTHER_LISTENER = 3;
 
 // Set as early as possible in main(), so a failure during start-up is
@@ -171,6 +178,44 @@ async function main() {
     : `watching ${config.watchlist.length} chat(s) for @${config.triggerWord} from the account owner`);
 
   let lastMessageAt = null;
+  // Messages that came in, as opposed to the echo of what this device sent
+  // (Baileys emits those as 'append').
+  let lastInboundAt = null;
+  let lastHistoryAt = null;
+  let historyScanTimer = null;
+  let postOpenScanTimer = null;
+
+  // Optional (health.inboundSilenceAlertMinutes; 0 = off): an alert when the
+  // connection is open but nothing has come in for that long, which is how a
+  // stalled inbound pipeline looks from here. One alert per silence.
+  const silenceMs = (config.health.inboundSilenceAlertMinutes || 0) * 60000;
+  let silenceTimer = null;
+  let silenceAlerted = false;
+  function armSilence() {
+    clearTimeout(silenceTimer);
+    silenceTimer = null;
+    if (!silenceMs) return;
+    silenceTimer = setTimeout(() => {
+      silenceTimer = null;
+      if (rt.connectionState !== 'open' || silenceAlerted) return;
+      silenceAlerted = true;
+      writeAlert({
+        root: ROOT, config, key: 'health-inbound-silent', title: 'WhatsApp connected, but nothing is arriving',
+        lines: [
+          `The listener says it is connected, but no message has come in for ${config.health.inboundSilenceAlertMinutes} minutes (last: ${lastInboundAt || 'none since start'}).`,
+          'Live messages may be held up inside the WhatsApp library. Before restarting, save `node bin/whatsapp-cli.cjs status` (its diag block) twice, a minute apart.',
+          'If the chats were simply quiet, ignore this.',
+        ],
+      });
+      audit.record('health_inbound_silent', { lastInboundAt });
+      log('health: inbound-silence alert written');
+    }, silenceMs);
+    if (silenceTimer.unref) silenceTimer.unref();
+  }
+  function noteInbound() {
+    silenceAlerted = false;
+    armSilence();
+  }
   // Prompts can go unheard from the last time a run was connected, and
   // again from each disconnect: after every reconnect, once the queued
   // messages have arrived, prompts from the gap that are too old to answer
@@ -182,17 +227,41 @@ async function main() {
     // Connected, so ⌛ can be sent: expire what ran out while not connected,
     // then keep one timer armed for the next deadline.
     prompts.startExpiry();
+    clearTimeout(postOpenScanTimer);
+    postOpenScanTimer = setTimeout(() => {
+      postOpenScanTimer = null;
+      prompts.scanStore();
+    }, POST_OPEN_SCAN_MS);
+    if (postOpenScanTimer.unref) postOpenScanTimer.unref();
+    armSilence();
   });
   rt.events.on('disconnected', () => {
     log('disconnected; reconnecting');
     lifecycle.setListening(false);
     if (gapSince === null) gapSince = Math.floor(Date.now() / 1000);
   });
-  rt.events.on('messages', (messages) => {
+  rt.events.on('messages', (messages, type) => {
     lastMessageAt = new Date().toISOString();
+    if (type === 'notify' || (messages || []).some((m) => m && m.key && !m.key.fromMe)) {
+      lastInboundAt = lastMessageAt;
+      noteInbound();
+    }
     prompts.handleMessages(messages);
   });
   rt.events.on('edited', (targets) => prompts.handleEdits(targets));
+  // Prompts delivered by history sync (e.g. after a restart cut a batch
+  // short) never reach 'messages'; the drain scan runs once per connect.
+  // Scan again after each history batch: accept() dedups, so nothing is
+  // handled twice.
+  rt.events.on('history', () => {
+    lastHistoryAt = new Date().toISOString();
+    if (historyScanTimer) return;
+    historyScanTimer = setTimeout(() => {
+      historyScanTimer = null;
+      prompts.scanStore();
+    }, HISTORY_SCAN_DELAY_MS);
+    if (historyScanTimer.unref) historyScanTimer.unref();
+  });
   // After each (re)connect has delivered what was queued: pick up prompts
   // that reached the store while the listener was not running.
   rt.events.on('drained', () => {
@@ -241,6 +310,9 @@ async function main() {
     connectedSince: rt.connectionState === 'open' && rt.openedAt ? new Date(rt.openedAt).toISOString() : null,
     reconnects: rt.diag.reconnects,
     lastMessageAt,
+    lastInboundAt,
+    lastHistoryAt,
+    bufferActive: rt.sock && rt.sock.ev && typeof rt.sock.ev.isBuffering === 'function' ? rt.sock.ev.isBuffering() : null,
     stats: promptStats(book),
     delivery: { enabled: !!effective.delivery.enabled, active: delivery.active },
     nextExpiryAt: prompts.nextExpiryAt ? new Date(prompts.nextExpiryAt).toISOString() : null,
@@ -316,6 +388,9 @@ async function main() {
     log(`stopping (${why})`);
     prompts.stopTimers();
     health.stop();
+    clearTimeout(historyScanTimer);
+    clearTimeout(postOpenScanTimer);
+    clearTimeout(silenceTimer);
     try { server.close(); } catch { /* ignore */ }
     try { fs.unlinkSync(paths.socket); } catch { /* ignore */ }
     const settle = (ms) => Promise.race([Promise.all([prompts.idle(), delivery.idle()]), sleep(ms)]);
