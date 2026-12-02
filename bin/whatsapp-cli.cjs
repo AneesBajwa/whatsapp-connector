@@ -39,6 +39,7 @@
  *   node whatsapp-cli.cjs download --jid <jid> --id <message-id> [--out <path>]
  *   node whatsapp-cli.cjs send --jid <jid> --text "..."
  *   node whatsapp-cli.cjs send --jid <jid> --file newsletter.pdf [--caption "..."]
+ *   node whatsapp-cli.cjs send --jid <jid> --file clip.mp4 --video [--caption "..."]   (a playable video; without --video an .mp4 goes as a file)
  *   node whatsapp-cli.cjs edit --jid <jid> --id <message-id> (--text "..." | --text-file <path>)
  *   node whatsapp-cli.cjs delete --jid <jid> --id <message-id>
  *     (edit and delete only touch messages the connector itself sent: edit
@@ -207,7 +208,7 @@ async function main() {
   const args = parseArgs(argv);
   const command = args._[0];
   if (!command || !COMMANDS.includes(command)) {
-    console.error(`Usage: whatsapp-cli.cjs <${COMMANDS.join('|')}> [--jid <jid>] [--days N] [--limit N] [--phone <digits>] [--text "..."] [--file <path>] [--caption "..."] [--id <message-id>] [--out <path>] [--cached] [--no-backfill] [--backfill-wait <s>] [--emoji <emoji>] [--participant <jid>] [--keep-open] [--after-escalation] [--lock-wait <s>] [--sync-wait <s>]`);
+    console.error(`Usage: whatsapp-cli.cjs <${COMMANDS.join('|')}> [--jid <jid>] [--days N] [--limit N] [--phone <digits>] [--text "..."] [--file <path>] [--caption "..."] [--id <message-id>] [--out <path>] [--cached] [--no-backfill] [--backfill-wait <s>] [--emoji <emoji>] [--participant <jid>] [--keep-open] [--video] [--after-escalation] [--lock-wait <s>] [--sync-wait <s>]`);
     process.exit(1);
   }
   const problem = validateArgs(command, args);

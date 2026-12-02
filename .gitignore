@@ -34,3 +34,8 @@ HANDOFF-VM.md
 
 node_modules/
 .DS_Store
+
+# Bot runtime: its settings and everything it writes (jobs, memory, logs).
+runtime-config.json
+runtime-data/
+logs/

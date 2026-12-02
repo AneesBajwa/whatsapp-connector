@@ -1,0 +1,52 @@
+# Bot runtime
+
+Answers bot-mode prompts with Claude Code (`claude -p`, on the Claude subscription the machine is logged in with). The connector stays the only thing that talks to WhatsApp; the runtime only reads request files and calls the connector's CLI.
+
+```
+listener ──request file──> runtime/bin/wake.cjs ──> runtime-data/queue/
+                                                         │
+                    runtime/bin/bot-runtime.cjs (daemon) ┘
+                       │ one job folder per run, claude -p locked down
+                       └─> claude ──> runtime/bin/bot-tool.cjs ──> bin/whatsapp-cli.cjs
+```
+
+## Setup
+1. The connector in bot mode (`"mode": "bot"` in muse-config.json), paired, with the allowed senders listed.
+2. Delivery pushes prompts to the runtime (muse-config.json):
+   ```json
+   "delivery": { "commands": { "request": ["/absolute/path/to/node", "/absolute/path/to/runtime/bin/wake.cjs", "{file}", "{kind}"] } }
+   ```
+3. Optional: `runtime-config.json` (see `runtime-config.example.json`; every field has a default).
+4. Check: `node runtime/bin/bot-runtime.cjs --check`.
+5. Run: `node runtime/bin/bot-runtime.cjs`, or on macOS both services under launchd:
+   `deploy/launchd/install-launchd.sh --dry-run` (shows the plists), then without `--dry-run` to install; `--uninstall` removes them.
+
+Pause everything: `touch runtime-data/STOP`. Remove it to resume.
+
+## What a run can do
+Each run is `claude -p` with `--restricted --strict-mcp-config --disable-slash-commands --no-session-persistence --permission-mode dontAsk`, working in its own job folder (`runtime-data/jobs/<time>-<chat>__<id>-<tier>/`), never `--dangerously-skip-permissions`:
+
+| Tier | Started for | Tools |
+|---|---|---|
+| haiku | everyday messages | the job tool, Read/Write/Edit (job folder + this chat's memory) |
+| sonnet | a link, or words about a website | + the browser |
+| opus | a work chat (`workChats`), a document, "think harder" | + the browser, WebSearch, WebFetch |
+
+A run can hand the job to a stronger tier (`maxHandoffs`). The **job tool** (`runtime/bin/bot-tool.cjs`) is the only command a run may execute; it is pinned to the job's chat and prompt (no chat argument exists): `read`, `reply`, `react`, `download`, `send-image`, `send-video`, `handoff`. Files it takes must be in the job folder.
+
+**The browser** is agent-browser's MCP server behind `runtime/bin/browser-mcp.cjs`, which lists only safe tools, refuses launcher arguments (`extraArgs`), other sessions, JavaScript eval and anything but http(s) addresses, and writes screenshots only into the job folder. Browser runs go one at a time; logins persist in `runtime-data/browser-profile/`.
+
+**Memory**: `runtime-data/memory/<chat>/notes.md` and `prefs.md` (the model keeps them), and `log/<day>.md` (one line per job, written by the runtime). Every run of that chat reads them.
+
+**Voice notes**: set `transcribe.command`, an argv with `{file}` (e.g. a whisper.cpp command); its output becomes `transcript-<id>.txt` in the job folder. With none set, the run is told it cannot hear the note and asks for text.
+
+## Limits and failures
+- One run per chat; `maxConcurrentRuns` overall; a run is stopped after `runTimeoutSeconds` (must be under the connector's `expireAfterMinutes`).
+- Quick 1:1 messages (within `mergeWindowSeconds`) are answered together; the earlier ones get ✅.
+- A run that fails is retried once (`maxAttempts`), then the sender gets `fallbackText` (no model).
+- A usage-limit message from Claude pauses every run for `usageBackoffMinutes`; nothing is lost.
+- `runsPerDay` per tier; over it, the sender gets `capText`.
+- Logs: `runtime-data/runs.log` (one line per run), `runtime-data/events.log` (lifecycle events, alerts), and each job folder (`claude-result.json`, `tool.log`).
+
+## Tests
+`npm run test:runtime`: a fake `claude` plays scripted runs that call the real job tool; a fake connector (and, in `real-cli.test.cjs`, the real CLI and listener on the Baileys stub) stands in for WhatsApp.

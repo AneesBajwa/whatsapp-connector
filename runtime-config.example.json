@@ -1,0 +1,18 @@
+{
+  "claude": {
+    "command": ["claude"],
+    "models": { "haiku": "haiku", "sonnet": "sonnet", "opus": "opus" }
+  },
+  "maxConcurrentRuns": 2,
+  "runTimeoutSeconds": 900,
+  "mergeWindowSeconds": 8,
+  "maxHandoffs": 2,
+  "maxAttempts": 2,
+  "usageBackoffMinutes": 30,
+  "runsPerDay": { "haiku": 300, "sonnet": 60, "opus": 30 },
+  "workChats": [],
+  "browser": { "enabled": true, "command": ["agent-browser", "mcp"] },
+  "transcribe": { "command": null, "timeoutSeconds": 120 },
+  "pendingHours": 24,
+  "followUpHours": 4
+}

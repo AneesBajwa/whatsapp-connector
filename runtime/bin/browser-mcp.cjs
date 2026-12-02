@@ -1,0 +1,145 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * The browser a bot run gets: an MCP proxy in front of agent-browser's MCP
+ * server (`agent-browser mcp`). agent-browser's tools accept launcher
+ * arguments (extraArgs: --executable-path, --profile, ...), other sessions,
+ * file:// URLs and screenshot paths anywhere on disk, and Claude Code's
+ * permission rules can only allow or deny a whole tool, not its arguments.
+ * So this proxy, started by Claude Code as the "browser" MCP server:
+ *
+ *   - lists only the tools in ALLOW, each with only its allowed arguments;
+ *   - refuses any other tool, and any call with an argument not on its list;
+ *   - lets a URL through only when it is http(s) (or about:blank);
+ *   - writes screenshots only inside the job folder (BOT_JOB_DIR).
+ *
+ * Environment (set by the runtime in the job's mcp.json):
+ *   BOT_BROWSER_COMMAND  JSON argv of the real server, e.g. ["agent-browser","mcp"]
+ *   BOT_JOB_DIR          the job folder
+ *   AGENT_BROWSER_*      passed on to agent-browser (profile dir, session name)
+ */
+
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+
+const COMMON = ['timeoutMs'];
+const ALLOW = {
+  agent_browser_open: ['url'],
+  agent_browser_read: ['url', 'filter', 'outline', 'raw', 'readTimeoutMs'],
+  agent_browser_snapshot: ['compact', 'delta', 'depth', 'full', 'includeUrls', 'interactive', 'selector'],
+  agent_browser_click: ['selector', 'newTab'],
+  agent_browser_fill: ['selector', 'text'],
+  agent_browser_type: ['selector', 'text', 'clear', 'delayMs'],
+  agent_browser_press: ['key'],
+  agent_browser_check: ['selector'],
+  agent_browser_uncheck: ['selector'],
+  agent_browser_select: ['selector', 'values'],
+  agent_browser_scroll: ['amount', 'direction', 'selector'],
+  agent_browser_wait_ms: ['ms'],
+  agent_browser_wait_for_selector: ['selector', 'waitTimeoutMs'],
+  agent_browser_wait_for_text: ['text', 'waitTimeoutMs'],
+  agent_browser_wait_for_load: ['state', 'waitTimeoutMs'],
+  agent_browser_screenshot: ['path', 'fullPage', 'selector', 'format', 'quality', 'annotate'],
+  agent_browser_get_text: ['selector'],
+  agent_browser_get_url: [],
+  agent_browser_get_title: [],
+  agent_browser_close: [],
+  agent_browser_back: [],
+  agent_browser_forward: [],
+  agent_browser_reload: [],
+  agent_browser_tab_new: ['url'],
+  agent_browser_tab_list: [],
+  agent_browser_tab_switch: ['tab'],
+  agent_browser_tab_close: ['tab'],
+};
+
+const allowedArgs = (name) => new Set([...(ALLOW[name] || []), ...COMMON]);
+const okUrl = (u) => typeof u === 'string' && (/^https?:\/\/[^\s]+$/i.test(u) || u === 'about:blank');
+
+/** null when the call may go through (args may be rewritten), else the reason it may not. */
+function checkCall(params, jobDir, counter) {
+  const name = params && params.name;
+  if (!Object.prototype.hasOwnProperty.call(ALLOW, name)) return `the tool ${name} is not available here`;
+  const args = params.arguments || {};
+  if (typeof args !== 'object' || Array.isArray(args)) return 'arguments must be an object';
+  const allowed = allowedArgs(name);
+  for (const k of Object.keys(args)) if (!allowed.has(k)) return `the argument "${k}" is not allowed here`;
+  if ('url' in args && !okUrl(args.url)) return 'only http(s) web addresses can be opened';
+  if (name === 'agent_browser_screenshot') {
+    const ext = args.format === 'jpeg' ? 'jpg' : 'png';
+    const want = typeof args.path === 'string' && args.path ? args.path : `screenshot-${++counter.n}.${ext}`;
+    const p = path.resolve(jobDir, want);
+    if (!p.startsWith(jobDir + path.sep)) return 'screenshots can only be saved in your working folder';
+    params.arguments = { ...args, path: p };
+  }
+  return null;
+}
+
+function filterTools(result) {
+  const tools = (result.tools || []).filter((t) => Object.prototype.hasOwnProperty.call(ALLOW, t.name)).map((t) => {
+    const keep = allowedArgs(t.name);
+    const schema = { ...(t.inputSchema || { type: 'object' }) };
+    schema.properties = Object.fromEntries(Object.entries(schema.properties || {}).filter(([k]) => keep.has(k)));
+    if (Array.isArray(schema.required)) schema.required = schema.required.filter((k) => keep.has(k));
+    schema.additionalProperties = false;
+    return { ...t, inputSchema: schema };
+  });
+  return { ...result, tools };
+}
+
+function lineReader(stream, onLine) {
+  let buf = '';
+  stream.on('data', (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      if (line.trim()) onLine(line);
+    }
+  });
+}
+
+function main() {
+  const jobDir = fs.realpathSync(process.env.BOT_JOB_DIR || '');
+  const command = JSON.parse(process.env.BOT_BROWSER_COMMAND || '["agent-browser","mcp"]');
+  const env = { ...process.env };
+  delete env.BOT_BROWSER_COMMAND;
+  const server = spawn(command[0], command.slice(1), { stdio: ['pipe', 'pipe', 'inherit'], env });
+  const listIds = new Set();
+  const counter = { n: 0 };
+  const toClient = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`);
+  const toServer = (msg) => server.stdin.write(`${JSON.stringify(msg)}\n`);
+
+  lineReader(process.stdin, (line) => {
+    let msg;
+    try { msg = JSON.parse(line); } catch { return; }
+    if (Array.isArray(msg)) { toClient({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'batches are not supported' } }); return; }
+    if (msg.method === 'tools/list') listIds.add(msg.id);
+    if (msg.method === 'tools/call') {
+      const why = checkCall(msg.params, jobDir, counter);
+      if (why) {
+        toClient({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: `Refused: ${why}.` }], isError: true } });
+        return;
+      }
+    }
+    toServer(msg);
+  });
+  lineReader(server.stdout, (line) => {
+    let msg;
+    try { msg = JSON.parse(line); } catch { return; }
+    if (listIds.has(msg.id) && msg.result) {
+      listIds.delete(msg.id);
+      msg.result = filterTools(msg.result);
+    }
+    toClient(msg);
+  });
+  process.stdin.on('end', () => server.stdin.end());
+  server.on('exit', (code) => process.exit(code === null ? 1 : code));
+  for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => server.kill(sig));
+}
+
+if (require.main === module) main();
+
+module.exports = { checkCall, filterTools, ALLOW };
