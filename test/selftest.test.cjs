@@ -103,6 +103,16 @@ test('self-test: with no listener the command exits 5 and never logs in', () => 
   } finally { kit.cleanup(); }
 });
 
+test('self-test: the outbound lock also holds for one-shot sends with no listener running', () => {
+  const kit = createKit({ creds: CREDS, config: CONFIG() });
+  try {
+    const r = kit.cli(['send', '--jid', OTHER, '--text', 'hello']);
+    assert.notEqual(r.exit, 0);
+    assert.match(r.stderr, /self-test mode: only the account's own chat may be messaged/);
+    assert.equal(kit.sends().length, 0);
+  } finally { kit.cleanup(); }
+});
+
 test('self-test: config fails closed (exactly one principal) and is off by default', () => {
   const kit = createKit({ creds: CREDS, config: CONFIG({ allowedSenders: [SELF, { number: '+14165550123', name: 'Mike', role: 'principal' }] }) });
   try {

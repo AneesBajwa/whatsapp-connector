@@ -377,7 +377,9 @@ async function main() {
     await rt.waitForSync(seconds(args.syncWait, DEFAULT_SYNC_WAIT_S) * 1000);
     const needsState = ['react', 'reply', 'escalate', 'watchlist', 'send', 'edit', 'delete', 'notify', 'typing', 'self-test'].includes(command);
     let config = needsState ? loadConfig(ROOT, { log }) : null;
+    // Self-test outbound lock (lib/selftest.cjs) for every one-shot command, not only those that need the config.
     if (config) installOutboundGuard(rt, config);
+    else { try { installOutboundGuard(rt, loadConfig(ROOT, { log: () => {} })); } catch { /* no readable config: no self-test */ } }
     // status only reports the mode: a config it cannot read must not stop it reporting the connection.
     if (command === 'status') {
       try { config = loadConfig(ROOT, { log }); } catch (e) { log(`warning: ${errorMessage(e)}`); }
