@@ -57,7 +57,7 @@ async function main() {
   let liveView = null;
   if (chrome && config.liveView.enabled) {
     const { createLiveView } = require('../lib/liveview.cjs');
-    liveView = createLiveView({ settings: config.liveView, chromePort: config.browser.chrome.port, log });
+    liveView = createLiveView({ settings: { ...config.liveView, who: connectorConfig.assistantName }, chromePort: config.browser.chrome.port, log });
     const r = await liveView.start();
     log(r.ok ? `live view: ${r.url} (tailnet only)` : `live view off: ${r.why}`);
   }
@@ -119,6 +119,13 @@ async function main() {
     house.run();
     houseTimer = setInterval(() => house.run(), 3600000);
   }
+  let googleTimer = null;
+  if (config.google.enabled) {
+    const { createGoogleWatch } = require('../lib/google-watch.cjs');
+    const watch = createGoogleWatch({ root, clientFile: config.google.clientFile || paths.googleClient, tokenFile: config.google.tokenFile || paths.googleToken, note: (t) => extras.ownerNote(t), log });
+    watch.run();
+    googleTimer = setInterval(() => watch.run(), 3600000);
+  }
   log(`started (pid ${process.pid}); assistant "${connectorConfig.assistantName}"; up to ${config.maxConcurrentRuns} runs at once`);
 
   let stopping = false;
@@ -140,6 +147,7 @@ async function main() {
     clearInterval(timer);
     if (keepTimer) clearInterval(keepTimer);
     if (houseTimer) clearInterval(houseTimer);
+    if (googleTimer) clearInterval(googleTimer);
     if (liveView) liveView.stop();
     if (remote) remote.stopAll();
     if (watcher) watcher.close();

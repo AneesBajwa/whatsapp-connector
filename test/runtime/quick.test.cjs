@@ -135,3 +135,26 @@ test('first message from a sender: the run is told to say hello and mention "hel
   assert.doesNotMatch(instr[1], /## First message/);
   assert.match(instr[1], /fits on a phone screen[\s\S]*Want the details\?/);
 }));
+
+test('a Stop that lands between two runs (a hand-off waiting in the queue) drops the queued run and says "Stopped"', () => withKit({ script: { runs: [{ steps: [{ tool: ['handoff', '--tier', 'opus', '--why', 'needs more'] }] }, REPLY('should not run')] } }, async (kit) => {
+  enqueue(kit, kit.request({ id: 'G1', text: 'plan my trip' }));
+  const e = kit.engine();
+  kit.advance(10000);
+  e.tick();
+  await e.idle();
+  const files = kit.queued();
+  assert.equal(files.length, 1, 'the hand-off is queued');
+  const waiting = files.map((f) => JSON.parse(fs.readFileSync(path.join(kit.paths.queue, f), 'utf8')));
+  assert.equal(waiting[0].tier, 'opus');
+  assert.equal(e.stop(waiting[0].key), true);
+  for (let i = 0; i < 20 && !kit.connectorCalls().some((c) => c.cmd === 'reply'); i++) await sleep(50);
+  assert.equal(kit.queued().length, 0);
+  const reply = kit.connectorCalls().find((c) => c.cmd === 'reply');
+  assert.equal(reply.args.id, 'G1');
+  assert.equal(reply.text, 'Stopped, as you asked.');
+  kit.advance(10000);
+  await drain(kit, e);
+  assert.equal(kit.claudeCalls().length, 1, 'the stronger model never ran');
+  assert.equal(kit.runs().at(-1).outcome, 'stopped');
+  assert.equal(e.stop(waiting[0].key), false, 'nothing left to stop');
+}));

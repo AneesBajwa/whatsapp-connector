@@ -213,3 +213,16 @@ test('hand-over fails closed: no input on a plain-http link, nor behind serve wh
     }
   } finally { plain.stop(); noOwner.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('live view: the Done button names who gets the page back (settings.who, escaped); "the bot" by default', async () => {
+  for (const [who, want] of [[undefined, 'Done: hand back to the bot'], ['Acme <Assistant>', 'Done: hand back to Acme &lt;Assistant&gt;']]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lv-'));
+    const lv = createLiveView({ settings: { enabled: true, port: 0, intervalSeconds: 2, ...(who ? { who } : {}) }, chromePort: 9, host: '127.0.0.1', capture: async () => null });
+    try {
+      await lv.start();
+      const html = await (await fetch(lv.open(dir).url)).text();
+      assert.ok(html.includes(want), want);
+      assert.ok(!html.includes('<Assistant>'), 'never raw');
+    } finally { lv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+});

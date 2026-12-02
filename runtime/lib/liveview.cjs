@@ -163,7 +163,10 @@ function tailscaleServe(port, on) {
   return { ok: false, why: 'tailscale CLI not found' };
 }
 
-const PAGE = (nonce, everyMs) => `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Live view</title>
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/** who: what gets the page back on Done ("the bot", the assistant's name, "Claude"). */
+const PAGE = (nonce, everyMs, who = 'the bot') => `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Live view</title>
 <style>body{margin:0;background:#111;color:#ddd;font:15px -apple-system,system-ui,sans-serif}img{display:block;width:100%;height:auto;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 #s{padding:8px 12px}#c{display:none;padding:10px 12px;background:#1d2a1d;border-bottom:1px solid #2f4a2f}#c.on{display:block}
 #r{margin:0 0 8px;line-height:1.35}#row{display:flex;gap:6px;margin:8px 0}#t{flex:1;min-width:0;font-size:16px;padding:8px;border-radius:8px;border:1px solid #555;background:#000;color:#fff}
@@ -173,7 +176,7 @@ img.ctl{touch-action:pinch-zoom;outline:3px solid #2c9a4c;outline-offset:-3px}</
 <div id="c"><p id="r"></p><p style="margin:0 0 6px;color:#aaa">Tap or drag on the picture to click and slide; pinch with two fingers to zoom. Use the box to type.</p>
 <div id="row"><input id="t" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type here, then Send"><button id="send">Send</button></div>
 <div id="row2" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px"><button data-k="Enter">Enter</button><button data-k="Tab">Tab</button><button data-k="Backspace">⌫</button><button data-w="-0.6">Scroll ▲</button><button data-w="0.6">Scroll ▼</button></div>
-<button id="done">Done: hand back to the bot</button></div>
+<button id="done">Done: hand back to ${esc(who)}</button></div>
 <img id="f" alt="">
 <script nonce="${nonce}">
 const f=document.getElementById('f'),s=document.getElementById('s'),c=document.getElementById('c'),r=document.getElementById('r'),t=document.getElementById('t');
@@ -199,7 +202,7 @@ document.getElementById('send').addEventListener('click',async()=>{if(!t.value)r
 t.addEventListener('keydown',async(e)=>{if(e.key==='Enter'){e.preventDefault();document.getElementById('send').click();}});
 for(const b of document.querySelectorAll('[data-k]'))b.addEventListener('click',async()=>{await post({a:'key',key:b.dataset.k});tick(150);});
 for(const b of document.querySelectorAll('[data-w]'))b.addEventListener('click',async()=>{await post({a:'wheel',x:0.5,y:0.5,dy:parseFloat(b.dataset.w)});tick(150);});
-document.getElementById('done').addEventListener('click',async()=>{await post({a:'done'});setCtl(null);s.textContent='Handed back to the bot. Thanks!';tick(800);});
+document.getElementById('done').addEventListener('click',async()=>{await post({a:'done'});setCtl(null);s.textContent=${JSON.stringify(`Handed back to ${who}. Thanks!`).replace(/</g, '\\u003c')};tick(800);});
 tick();
 </script></body></html>`;
 
@@ -279,7 +282,7 @@ function createLiveView({ settings, chromePort, host = undefined, linkHost = und
       && (act.a !== 'key' || Object.prototype.hasOwnProperty.call(KEYS, act.key));
     if (!ok) return json(400, { error: 'not an action' });
     const h = handoverOf(run);
-    if (!h) return json(409, { error: 'the bot has not asked for help' });
+    if (!h) return json(409, { error: `${settings.who || 'the bot'} has not asked for help` });
     if (act.a === 'done') {
       fs.writeFileSync(path.join(run.dir, 'handover.json'), JSON.stringify({ ...h, state: 'done', doneAt: new Date().toISOString() }), { mode: 0o600 });
       endControl(run);
@@ -307,7 +310,7 @@ function createLiveView({ settings, chromePort, host = undefined, linkHost = und
       log(`live view: page opened from ${String(req.headers['x-forwarded-for'] || req.socket.remoteAddress).split(',')[0].trim()}`);
       const nonce = crypto.randomBytes(12).toString('base64');
       res.writeHead(200, { ...headers, 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': `default-src 'none'; img-src blob:; connect-src 'self'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'` });
-      res.end(PAGE(nonce, everyMs));
+      res.end(PAGE(nonce, everyMs, settings.who || 'the bot'));
       return;
     }
     const f = await frame(run).catch(() => null);

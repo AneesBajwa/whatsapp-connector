@@ -233,10 +233,27 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
   /** End one run as if its sender wrote "stop". */
   function stopRun(key) {
     const e = allRuns.get(key);
-    if (!e || e.run.closed || e.run.stopJob) return false;
+    if (!e || e.run.closed) return stopQueued(key);
+    if (e.run.stopJob) return false;
     e.run.stopJob = e.primary;
     if (e.run.progress) e.run.progress.note('⏹ Stopping, as you asked');
     if (e.run.control.stop) e.run.control.stop();
+    return true;
+  }
+
+  /**
+   * A task between two runs (handed to a stronger model, not yet started) is
+   * only in the queue: drop it there and say so, as a stopped run would.
+   */
+  function stopQueued(key) {
+    const j = queue.list().find((x) => x.key === key);
+    if (!j || inFlight.has(key)) return false;
+    queue.remove(key);
+    const status = j.kind === 'routine' ? null : requestStatus(j.requestFile);
+    if (j.kind === 'routine' || WAITING.has(status)) {
+      replyFixed(j, config.stoppedText, path.join(paths.data, 'stopped')).catch((err) => log(`stop ${key}: ${err.message}`));
+    }
+    logRun({ key, tier: j.tier, outcome: 'stopped', queued: true });
     return true;
   }
 
@@ -834,7 +851,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     return controls.size;
   }
 
-  return { tick, idle, stopAll, held, usage, running: () => running.size, browserBusy: () => browserRuns.size > 0, paths, chrome: browserChrome };
+  return { tick, idle, stopAll, stop: stopRun, held, usage, running: () => running.size, browserBusy: () => browserRuns.size > 0, paths, chrome: browserChrome };
 }
 
 module.exports = { createEngine };
