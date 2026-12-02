@@ -153,8 +153,16 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       if (!WAITING.has(requestStatus(j.requestFile))) continue;
       let request;
       try { request = readRequest(j.requestFile); } catch { continue; }
-      // "1" / "send it" with an approval waiting is for the approval, not the run.
-      if (hooks.awaitsChoice && hooks.awaitsChoice({ request, chat: j.chat })) continue;
+      // "1" / "send it" with an approval waiting is for the approval, not the run: settled now.
+      if (hooks.awaitsChoice && hooks.awaitsChoice({ request, chat: j.chat })) {
+        if (!hooks.intercept) continue;
+        inFlight.add(j.key);
+        hooks.intercept({ primary: j, siblings: [], request })
+          .then((settled) => { if (settled) queue.remove(j.key); })
+          .catch((e) => log(`approval during a run: ${e.message}`))
+          .finally(() => inFlight.delete(j.key));
+        continue;
+      }
       inFlight.add(j.key);
       run.taken.add(j.key);
       if (STOP_WORDS.test(String(request.promptText || '').trim())) {
@@ -209,8 +217,8 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
   function tick() {
     const h = held();
     if (h === 'usage-limit') signalHeld();
+    steer(); // first: "stop" works even while runs are held
     if (h) return [];
-    steer();
     const started = [];
     const jobs = queue.list().filter((j) => !inFlight.has(j.key));
     const byChat = new Map();

@@ -99,15 +99,18 @@ test('progress: screenshots in progress.jsonl go to the chat as they come; the n
     fs.writeFileSync(path.join(dir, 'shots', 'shot-1.jpg'), 'JPEG');
     fs.writeFileSync(path.join(dir, 'progress.jsonl'), `${JSON.stringify({ type: 'shot', file: 'shots/shot-1.jpg', url: 'https://example.com/a#top' })}\n${JSON.stringify({ type: 'shot', file: '../escape.jpg', url: 'https://x.com' })}\n`);
     await sleep(5600); // the shot, then the next status line
-    await pr.stop();
+    fs.writeFileSync(path.join(dir, 'shots', 'shot-2.jpg'), 'JPEG');
+    fs.appendFileSync(path.join(dir, 'progress.jsonl'), `${JSON.stringify({ type: 'shot', file: 'shots/shot-2.jpg', url: 'https://example.com/b' })}\n`);
+    await pr.stop(); // the last page's shot still goes out
     const kinds = calls.map((a) => (a.includes('--file') ? 'shot' : a.includes('--edit') ? 'edit' : 'status'));
     assert.deepEqual(kinds.slice(0, 3), ['status', 'shot', 'status'], kinds.join(','));
     const shot = calls[1];
     assert.equal(shot[shot.indexOf('--file') + 1], path.join(dir, 'shots', 'shot-1.jpg'));
     assert.equal(shot[shot.indexOf('--caption') + 1], '🌐 example.com/a');
-    assert.equal(calls.filter((a) => a.includes('--file')).length, 1, 'a file outside the job folder is never sent');
+    assert.deepEqual(calls.filter((a) => a.includes('--file')).map((a) => path.basename(a[a.indexOf('--file') + 1])), ['shot-1.jpg', 'shot-2.jpg'], 'a file outside the job folder is never sent');
     const fin = calls[calls.length - 1];
     assert.equal(fin[fin.indexOf('--edit') + 1], 'G3', 'the final edit goes to the newest status line');
+    assert.equal(calls.filter((a) => !a.includes('--file') && !a.includes('--edit')).length, 2, 'no status line after the end');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -192,12 +195,22 @@ test('steer: "stop" ends the run at once; the prompt is told, "stop" gets ✅, n
   assert.equal(kit.queued().length, 0);
 }));
 
-test('steer: a typed "1" with an approval waiting is left for the approval; groups are never steered', () => withKit({
+test('steer: a typed "1" with an approval waiting settles the approval during the run, never handed to it; groups are never steered', () => withKit({
   runtime: LIVE,
   script: { runs: [{ steps: [{ sleepMs: 1200 }, { write: { 'a.txt': 'ok' } }, { tool: ['reply', '--text-file', 'a.txt'] }] }] },
 }, async (kit) => {
   enqueue(kit, kit.request({ id: 'P1' }));
-  const engine = kit.engine({ awaitsChoice: ({ request }) => request.promptText.trim() === '1' });
+  const settled = [];
+  let running = null;
+  const engine = kit.engine({
+    awaitsChoice: ({ request }) => request.promptText.trim() === '1',
+    intercept: async ({ primary, request }) => {
+      if (request.promptText.trim() !== '1') return false;
+      settled.push([primary.promptId, running()]);
+      return { outcome: 'approval' };
+    },
+  });
+  running = () => engine.running();
   kit.advance(9000);
   engine.tick();
   await sleep(200);
@@ -205,7 +218,9 @@ test('steer: a typed "1" with an approval waiting is left for the approval; grou
   engine.tick();
   await engine.idle();
   assert.equal(stdinLines(kit).length, 1, 'nothing handed to the run');
-  assert.ok(kit.queued().length === 1, 'the "1" waits for its own turn');
+  assert.deepEqual(settled, [['P2', 1]], 'settled while the run was still working');
+  assert.equal(kit.queued().length, 0);
+  assert.equal(kit.claudeCalls().length, 1);
 
   const g = createRuntimeKit({ runtime: LIVE, script: { runs: [{ steps: [{ sleepMs: 800 }, { write: { 'a.txt': 'ok' } }, { tool: ['reply', '--text-file', 'a.txt'] }] }] } });
   try {

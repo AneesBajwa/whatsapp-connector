@@ -136,7 +136,8 @@ function createProgress({ job, dir, settings, cli, now = Date.now, log = () => {
     if (failures >= 3) return;
     if (statusId && !buried) {
       const r = await call(['--edit', statusId, '--text', text]);
-      if (r.code === 0) { lastText = text; return; }
+      if (r.code === 0) lastText = text; else failures += 1; // never a new message instead
+      return;
     }
     const r = await call(['--text', text]);
     if (r.code === 0 && r.json && r.json.id) { statusId = r.json.id; buried = false; lastText = text; } else failures += 1;
@@ -187,8 +188,9 @@ function createProgress({ job, dir, settings, cli, now = Date.now, log = () => {
     async stop(final = '✓ Finished') {
       if (timer) clearInterval(timer);
       timer = null;
-      ended = true;
+      relayShots(); // the last page too
       await chain;
+      ended = true;
       if (statusId) await queue(async () => { await call(['--edit', statusId, '--text', render(final)]); });
     },
     steps: () => [...steps],
