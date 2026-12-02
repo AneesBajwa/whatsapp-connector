@@ -4,7 +4,7 @@
   "description": "",
   "main": "bin/whatsapp-cli.cjs",
   "scripts": {
-    "test": "node --test test/store.test.cjs test/polls.test.cjs test/cli.test.cjs test/listener.test.cjs test/prompts.test.cjs test/search.test.cjs test/health.test.cjs test/reactions-edits-backfill.test.cjs test/pending-votes.test.cjs test/lifecycle.test.cjs test/store-fixes.test.cjs test/delivery.test.cjs test/timers.test.cjs test/supervision.test.cjs test/bot-mode.test.cjs test/send-video.test.cjs test/notify.test.cjs test/typing.test.cjs test/runtime-contract.test.cjs",
+    "test": "node --test test/store.test.cjs test/polls.test.cjs test/cli.test.cjs test/listener.test.cjs test/prompts.test.cjs test/search.test.cjs test/health.test.cjs test/reactions-edits-backfill.test.cjs test/pending-votes.test.cjs test/lifecycle.test.cjs test/store-fixes.test.cjs test/delivery.test.cjs test/timers.test.cjs test/supervision.test.cjs test/bot-mode.test.cjs test/send-video.test.cjs test/notify.test.cjs test/typing.test.cjs test/runtime-contract.test.cjs test/selftest.test.cjs",
     "listen": "node bin/listen.cjs",
     "test:runtime": "node --test test/runtime/*.test.cjs",
     "bot-runtime": "node runtime/bin/bot-runtime.cjs"

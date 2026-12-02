@@ -39,6 +39,7 @@ const { runCommand, buildReadResult, readOptions } = require('../lib/commands.cj
 const { parseArgs } = require('../lib/args.cjs');
 const { loadConfig, loadDeliverySettings, DEFAULTS } = require('../lib/config.cjs');
 const { createStateBook } = require('../lib/state-book.cjs');
+const { installOutboundGuard, selfTestState } = require('../lib/selftest.cjs');
 const { createPromptEngine } = require('../lib/prompts.cjs');
 const { createAudit } = require('../lib/audit.cjs');
 const { createHealthMonitor, applyRetention, promptStats } = require('../lib/health.cjs');
@@ -150,6 +151,7 @@ async function main() {
   delivery.reconcile();
 
   const rt = await createRuntime({ root: ROOT, command: 'listen', mode: 'listener', log });
+  installOutboundGuard(rt, config);
   if (!rt.isLinked()) cannotStart();
   await rt.resolveVersion();
 
@@ -230,6 +232,8 @@ async function main() {
     // Connected, so ⌛ can be sent: expire what ran out while not connected,
     // then keep one timer armed for the next deadline.
     prompts.startExpiry();
+    const st = selfTestState(config, rt);
+    if (st) log(st.on ? `SELF-TEST mode: prompts only from the self-test command in this account's own chat; sends only to that chat` : `SELF-TEST mode is set but off: ${st.why}; nothing will be sent`);
     if (config.mode === 'bot') {
       Promise.resolve(prompts.learnSenders()).catch((e) => log(`warning: could not look up the allowed senders: ${errorMessage(e)}`));
     }

@@ -40,6 +40,7 @@
  *   node whatsapp-cli.cjs send --jid <jid> --text "..."
  *   node whatsapp-cli.cjs send --jid <jid> --file newsletter.pdf [--caption "..."]
  *   node whatsapp-cli.cjs notify --jid <principal> (--text "..." | --text-file <path> | --poll-file <json>)   (bot mode: the assistant starts a message to a principal; exit 4 in quiet hours)
+ *   node whatsapp-cli.cjs self-test (--text "..." | --text-file <path>)   (bot.selfTest only: a test prompt in this account's own chat; through a running listener only)
  *   node whatsapp-cli.cjs typing --jid <chat> --id <prompt id> [--stop]   (bot mode: "typing..." in a chat with an open prompt; through a running listener only, exit 5 without one)
  *   node whatsapp-cli.cjs send --jid <jid> --file clip.mp4 --video [--caption "..."]   (a playable video; without --video an .mp4 goes as a file)
  *   node whatsapp-cli.cjs edit --jid <jid> --id <message-id> (--text "..." | --text-file <path>)
@@ -77,6 +78,7 @@ const net = require('net');
 const { acquireLock } = require('../lib/session-lock.cjs');
 const { createRuntime, kitPaths, disconnectStatus, errorMessage, storePollOptions, isLinked } = require('../lib/runtime.cjs');
 const { runCommand, validateArgs, searchStore, buildReadResult, readOptions, resolveDownloadFileName } = require('../lib/commands.cjs');
+const { installOutboundGuard } = require('../lib/selftest.cjs');
 const { loadConfig } = require('../lib/config.cjs');
 const { createStateBook } = require('../lib/state-book.cjs');
 const { createAudit } = require('../lib/audit.cjs');
@@ -87,7 +89,7 @@ const { createDelivery, ledgerSummary, ledgerReport } = require('../lib/delivery
 const { onCreated } = require('../lib/request-files.cjs');
 
 const ROOT = path.join(__dirname, '..');
-const COMMANDS = ['status', 'pair', 'pair-qr', 'sync', 'chats', 'read', 'search', 'download', 'send', 'edit', 'delete', 'react', 'reply', 'escalate', 'watchlist', 'delivery', 'notify', 'typing'];
+const COMMANDS = ['status', 'pair', 'pair-qr', 'sync', 'chats', 'read', 'search', 'download', 'send', 'edit', 'delete', 'react', 'reply', 'escalate', 'watchlist', 'delivery', 'notify', 'typing', 'self-test'];
 const DEFAULT_LOCK_WAIT_S = 120;
 const DEFAULT_SYNC_WAIT_S = 45;
 
@@ -258,8 +260,8 @@ async function main() {
     let reply = await ipc.request(paths.socket, { argv, cwd: process.cwd() });
     // A typing indicator is only worth sending over the live session: never
     // revive a listener or log in just for it.
-    if (!reply && command === 'typing') {
-      console.error('typing: the listener is not running');
+    if (!reply && (command === 'typing' || command === 'self-test')) {
+      console.error(`${command}: the listener is not running`);
       process.exit(5);
     }
     if (!reply && command !== 'pair' && command !== 'pair-qr' && await reviveListener(paths)) {
@@ -373,8 +375,9 @@ async function main() {
 
     await rt.waitForOpen(90000);
     await rt.waitForSync(seconds(args.syncWait, DEFAULT_SYNC_WAIT_S) * 1000);
-    const needsState = ['react', 'reply', 'escalate', 'watchlist', 'send', 'edit', 'delete', 'notify', 'typing'].includes(command);
+    const needsState = ['react', 'reply', 'escalate', 'watchlist', 'send', 'edit', 'delete', 'notify', 'typing', 'self-test'].includes(command);
     let config = needsState ? loadConfig(ROOT, { log }) : null;
+    if (config) installOutboundGuard(rt, config);
     // status only reports the mode: a config it cannot read must not stop it reporting the connection.
     if (command === 'status') {
       try { config = loadConfig(ROOT, { log }); } catch (e) { log(`warning: ${errorMessage(e)}`); }
