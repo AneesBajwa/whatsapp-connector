@@ -701,3 +701,16 @@ test('bot-config.example.json is a valid bot config with placeholder numbers', (
     kit.cleanup();
   }
 });
+
+// ---------------------------------------------------------------- bot mode: a photo's HD copy (seen live)
+
+test('bot: the HD copy of a photo is not a second prompt', () => withBot({ sim: { mediaBytes: 'JPEG-BYTES' } }, async (kit) => {
+  const image = { mimetype: 'image/jpeg', mediaKey: 'k' };
+  const hdOf = (parentId, type = 10) => ({ messageAssociation: { associationType: type, parentMessageKey: { remoteJid: MIKE_PN, id: parentId, fromMe: false } } });
+  await promptAndWait(kit, dm(MIKE_PN, 'P1', null, { message: { imageMessage: image } }));
+  // WhatsApp sends the HD version a few seconds later, wrapped and pointing at the photo.
+  await expectIgnored(kit, [dm(MIKE_PN, 'P2', null, { message: { associatedChildMessage: { message: { imageMessage: image, messageContextInfo: hdOf('P1') } } } })]);
+  // The same link without the wrapper (HD video, motion photo) is not a prompt either.
+  await expectIgnored(kit, [dm(MIKE_PN, 'P3', null, { message: { videoMessage: { mimetype: 'video/mp4', mediaKey: 'k' }, messageContextInfo: hdOf('P1', 5) } })]);
+  assert.equal(kit.readJson('muse-state.json').prompts[`${MIKE_PN}/P2`], undefined);
+}));
