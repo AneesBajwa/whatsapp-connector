@@ -182,7 +182,8 @@ function createProgress({ job, dir, settings, cli, now = Date.now, log = () => {
     relayShots();
     checkToolLog();
     const t = now();
-    if (t - started < settings.firstAfterSeconds * 1000) return;
+    // With a live view the link goes out at once: browser runs are often done in under a minute.
+    if (!view && t - started < settings.firstAfterSeconds * 1000) return;
     if (statusId && t - statusAt < settings.intervalSeconds * 1000) return;
     statusAt = t;
     queue(async () => { if (!ended && !replied) { const text = render(); if (text !== lastText || buried) await sendStatus(text); } });

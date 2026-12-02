@@ -72,3 +72,15 @@ test('progress: the status line carries the live link while the run works; the f
     assert.doesNotMatch(texts.at(-1), /Watch live/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('progress: with a live view the first status line (with the link) goes out at once, not after firstAfterSeconds', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvp-'));
+  const sent = [];
+  const cli = async (args) => { sent.push(args); return { code: 0, json: { id: 'S1' } }; };
+  const pr = createProgress({ job: { chat: '1@s.whatsapp.net', promptId: 'P1' }, dir, settings: { firstAfterSeconds: 600, intervalSeconds: 5 }, cli, now: () => 0, view: 'http://100.1.2.3:9355/v/abc' });
+  try {
+    pr.start();
+    await new Promise((r) => setTimeout(r, 1700));
+    assert.match(sent[0][sent[0].indexOf('--text') + 1], /Watch live: http:\/\/100\.1\.2\.3:9355\/v\/abc/);
+  } finally { await pr.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
