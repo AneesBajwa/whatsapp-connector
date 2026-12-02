@@ -93,3 +93,42 @@ test('connectors: a principal\'s routine (the morning briefing) gets them; a rou
     assert.ok(!allowed(grp.argv).some((t) => t.startsWith('mcp__claude_ai_')));
   } finally { kit.cleanup(); }
 });
+
+// ---------------------------------------------------------------- the local Gmail/Calendar server (google.enabled)
+
+test('google: the local read-only server joins the job\'s mcp.json in a principal\'s own chat and routines; --strict-mcp-config stays; reading mail taints the job', async () => {
+  const kit = createRuntimeKit({ runtime: { google: { enabled: true }, steer: true }, script: { runs: [{ steps: [{ toolUse: 'mcp__google__search_mail' }, { write: { 'a.txt': 'ok' } }, { tool: ['reply', '--text-file', 'a.txt'] }] }] } });
+  try {
+    const e = kit.engine({});
+    for (const batch of [[['G1', {}], ['G2', { chat: SARA, from: SARA_FROM }], ['G3', { chat: GROUP }]], [['G4', { forwarded: true }]]]) {
+      for (const [id, opts] of batch) wake({ root: kit.root, file: kit.request({ id, text: 'what is on my calendar tomorrow', ...opts }).file, kind: 'question', now: kit.now() });
+      kit.advance(10000);
+      await drain(kit, e);
+    }
+    const c = Object.fromEntries(kit.claudeCalls().map((x) => [JSON.parse(fs.readFileSync(path.join(x.jobDir, 'job.json'), 'utf8')).promptId, x]));
+    const a = c.G1.argv;
+    assert.ok(a.includes('--strict-mcp-config') && !a.includes('--setting-sources'), 'no account connectors at all');
+    const mcp = JSON.parse(fs.readFileSync(argAfter(a, '--mcp-config'), 'utf8'));
+    assert.deepEqual(Object.keys(mcp.mcpServers).sort(), ['google']);
+    assert.match(mcp.mcpServers.google.args[0], /runtime\/bin\/google-mcp\.cjs$/);
+    assert.deepEqual(mcp.mcpServers.google.env, { GOOGLE_CLIENT_FILE: path.join(kit.paths.data, 'google', 'client.json'), GOOGLE_TOKEN_FILE: path.join(kit.paths.data, 'google', 'token.json') });
+    assert.deepEqual(allowed(a).filter((t) => t.startsWith('mcp__')), ['mcp__google__search_mail', 'mcp__google__read_mail', 'mcp__google__list_events', 'mcp__google__list_calendars']);
+    assert.match(fs.readFileSync(path.join(c.G1.jobDir, 'instructions.md'), 'utf8'), /## Mail and calendar[\s\S]*`mcp__google__list_events`[\s\S]*It is now \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d on this Mac/);
+    assert.ok(fs.existsSync(path.join(c.G1.jobDir, 'web.json')), 'mail counts as outside text');
+    for (const id of ['G2', 'G3', 'G4']) {
+      const x = c[id].argv;
+      assert.ok(!allowed(x).some((t) => t.startsWith('mcp__google__')), `${id}: no mail tools`);
+      assert.ok(!x.includes('--mcp-config') || !JSON.parse(fs.readFileSync(argAfter(x, '--mcp-config'), 'utf8')).mcpServers.google, `${id}: no google server`);
+    }
+  } finally { kit.cleanup(); }
+});
+
+test('google: config checks (absolute files; not together with the claude.ai connectors)', () => {
+  const kit = createRuntimeKit();
+  try {
+    const load = (rt) => { fs.writeFileSync(kit.p('runtime-config.json'), JSON.stringify({ claude: { command: ['x'] }, connector: { command: ['y'] }, ...rt })); return loadRuntimeConfig(kit.root, loadConfig(kit.root)); };
+    assert.deepEqual(load({}).google, { enabled: false, clientFile: null, tokenFile: null });
+    assert.throws(() => load({ google: { enabled: true, clientFile: 'client.json' } }), /google\.clientFile must be an absolute path/);
+    assert.throws(() => load({ google: { enabled: true }, connectors: { enabled: true } }), /not both/);
+  } finally { kit.cleanup(); }
+});

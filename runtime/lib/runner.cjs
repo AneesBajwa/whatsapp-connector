@@ -41,8 +41,8 @@ function tierTools(tier, { browser, chrome = false }) {
  * stdin as a stream-json user message (runClaude writes it), so more messages
  * can follow while the run works, and every step comes out as it happens.
  */
-function claudeArgs({ tier, model, prompt, instructionsFile, addDirs = [], mcpConfigFile = null, chrome = false, stream = false, connectors = null }) {
-  const { tools, allowed } = tierTools(tier, { browser: !!mcpConfigFile, chrome });
+function claudeArgs({ tier, model, prompt, instructionsFile, addDirs = [], mcpConfigFile = null, browser = !!mcpConfigFile, chrome = false, stream = false, connectors = null, extraAllowed = [] }) {
+  const { tools, allowed } = tierTools(tier, { browser, chrome });
   const args = [
     ...(stream ? ['-p'] : ['-p', prompt]),
     '--model', model,
@@ -56,7 +56,7 @@ function claudeArgs({ tier, model, prompt, instructionsFile, addDirs = [], mcpCo
     ...(stream ? ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['--output-format', 'json']),
     '--append-system-prompt-file', instructionsFile,
     '--tools', ...tools,
-    '--allowedTools', ...allowed, ...(connectors || []),
+    '--allowedTools', ...allowed, ...(connectors || []), ...extraAllowed,
   ];
   if (tools.includes('WebFetch')) args.push('--disallowedTools', ...LOOPBACK_FETCH);
   for (const d of addDirs) args.push('--add-dir', d);
@@ -167,6 +167,20 @@ function runStream({ command, args, cwd, env, timeoutMs, prompt, onEvent, contro
  * the real server (browser.command) runs behind runtime/bin/browser-mcp.cjs,
  * which allows only safe tools and arguments.
  */
+const GOOGLE_MCP = path.resolve(__dirname, '..', 'bin', 'google-mcp.cjs');
+// The local read-only Gmail/Calendar server's tools (runtime/bin/google-mcp.cjs), as Claude Code names them.
+const GOOGLE_TOOLS = ['search_mail', 'read_mail', 'list_events', 'list_calendars'].map((t) => `mcp__google__${t}`);
+
+/** Add the local Gmail/Calendar server to the job's mcp.json (made if there is none). Returns the file. */
+function addGoogleMcp(jobDir, { clientFile, tokenFile }) {
+  const file = path.join(jobDir, 'mcp.json');
+  let cfg = { mcpServers: {} };
+  try { cfg = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none yet */ }
+  cfg.mcpServers.google = { command: process.execPath, args: [GOOGLE_MCP], env: { GOOGLE_CLIENT_FILE: clientFile, GOOGLE_TOKEN_FILE: tokenFile } };
+  fs.writeFileSync(file, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+  return file;
+}
+
 function writeBrowserMcp(jobDir, browser, env = {}) {
   const file = path.join(jobDir, 'mcp.json');
   const server = {
@@ -178,4 +192,4 @@ function writeBrowserMcp(jobDir, browser, env = {}) {
   return file;
 }
 
-module.exports = { claudeArgs, runClaude, tierTools, writeBrowserMcp, toolCommand, TOOL, BROWSER_PROXY, USAGE_LIMIT, LOOPBACK_FETCH };
+module.exports = { claudeArgs, runClaude, tierTools, writeBrowserMcp, addGoogleMcp, GOOGLE_TOOLS, GOOGLE_MCP, toolCommand, TOOL, BROWSER_PROXY, USAGE_LIMIT, LOOPBACK_FETCH };

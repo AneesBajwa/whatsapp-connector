@@ -62,6 +62,10 @@ const DEFAULTS = {
       'mcp__claude_ai_Google_Calendar__get_event', 'mcp__claude_ai_Google_Calendar__search_events',
     ],
   },
+  // The owner's Gmail and Google Calendar, read-only, through the local server runtime/bin/google-mcp.cjs and the
+  // owner's own Google OAuth client (consent once: node runtime/bin/google-auth.cjs --client ... --token ...).
+  // Same chats as connectors. Files default to runtime-data/google/client.json and token.json. Off by default.
+  google: { enabled: false, clientFile: null, tokenFile: null },
   // Hand-off to a real Claude Code session (claude remote-control) on a repo the owner listed
   // (repos: { "name": "/abs/folder" }, each trusted once by running `claude` there). Off by default.
   remoteControl: { enabled: false, command: ['claude'], repos: {}, permissionMode: 'default', maxSessions: 2, maxHours: 4, startTimeoutSeconds: 30 },
@@ -158,6 +162,12 @@ function loadRuntimeConfig(root, connector) {
   for (const t of c.connectors.tools) {
     if (typeof t !== 'string' || !/^mcp__claude_ai_[A-Za-z0-9_]+__(search|get|list|suggest)_[a-z_]+$/.test(t)) throw new Error(`runtime-config.json: connectors.tools: ${JSON.stringify(t)} is not a read-only claude.ai connector tool (search_/get_/list_/suggest_ only)`);
   }
+  const g = c.google;
+  if (!isObj(g) || typeof g.enabled !== 'boolean') throw new Error('runtime-config.json: "google" needs enabled (true/false)');
+  for (const k of ['clientFile', 'tokenFile']) {
+    if (g[k] !== null && g[k] !== undefined && (typeof g[k] !== 'string' || !path.isAbsolute(g[k]))) throw new Error(`runtime-config.json: google.${k} must be an absolute path (or null for the default)`);
+  }
+  if (g.enabled && c.connectors.enabled) throw new Error('runtime-config.json: turn on "google" or "connectors", not both (both are the owner\'s mail and calendar)');
   const rc = c.remoteControl;
   if (!isObj(rc) || typeof rc.enabled !== 'boolean' || !isObj(rc.repos)) throw new Error('runtime-config.json: "remoteControl" needs enabled (true/false) and repos ({ name: folder })');
   argv(rc.command, 'remoteControl.command');
@@ -206,6 +216,8 @@ function runtimePaths(root) {
     routines: path.join(data, 'routines.json'),
     loops: path.join(data, 'loops.json'),
     browserProfile: path.join(data, 'browser-profile'),
+    googleClient: path.join(data, 'google', 'client.json'),
+    googleToken: path.join(data, 'google', 'token.json'),
   };
 }
 
