@@ -72,11 +72,11 @@ const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),
  * writes instead (a new steer in job.json). The tally comes from the store
  * (`read --cached`), which the listener keeps current.
  */
-function waitForVote({ dir, job, cli, pollId, waitMs, now = Date.now }) {
+function waitForVote({ dir, chat, cli, pollId, waitMs, now = Date.now }) {
   const steersAt = (JSON.parse(fs.readFileSync(path.join(dir, 'job.json'), 'utf8')).steers || []).length;
   const until = now() + waitMs;
   for (;;) {
-    const r = cli(['read', '--jid', job.chat, '--cached', '--days', '2', '--limit', '200']);
+    const r = cli(['read', '--jid', chat, '--cached', '--days', '2', '--limit', '200']);
     const m = r.code === 0 && r.json && Array.isArray(r.json.messages) ? r.json.messages.find((x) => x.id === pollId) : null;
     const tally = m && m.poll && Array.isArray(m.poll.options) ? m.poll.options : null;
     if (tally) {
@@ -239,7 +239,7 @@ function runCommand(argv, env) {
       const a = asks.find((x) => x.pollId === args['poll-id']);
       if (!a) return fail(`bot-tool ask: no poll ${args['poll-id']} in this job`);
       log({ cmd: 'ask-wait', pollId: a.pollId });
-      return { exit: 0, out: waitForVote({ dir, job, cli, pollId: a.pollId, waitMs }) };
+      return { exit: 0, out: waitForVote({ dir, chat: a.jid || job.chat, cli, pollId: a.pollId, waitMs }) };
     }
     const question = typeof args.question === 'string' ? args.question.replace(/\s+/g, ' ').trim() : '';
     if (!question) return fail('bot-tool ask: needs --question "<what you want to do, in one line>"');
@@ -254,9 +254,11 @@ function runCommand(argv, env) {
     const r = cli(['notify', '--jid', job.chat, '--poll-file', file]);
     log({ cmd, code: r.code });
     if (r.code !== 0 || !r.json || !r.json.id) return fail(`bot-tool ask: the poll could not be sent (${(r.stderr || 'notify failed').trim().slice(0, 200)}). Ask in your reply instead, and stop.`);
-    asks.push({ pollId: r.json.id, question, options, at: new Date().toISOString() });
+    // The tally is read where the poll went (notify resolves the principal's chat; it may be keyed differently).
+    const chat = r.json.jid || job.chat;
+    asks.push({ pollId: r.json.id, jid: chat, question, options, at: new Date().toISOString() });
     fs.writeFileSync(path.join(dir, 'asks.json'), JSON.stringify(asks, null, 2), { mode: 0o600 });
-    return { exit: 0, out: waitForVote({ dir, job, cli, pollId: r.json.id, waitMs }) };
+    return { exit: 0, out: waitForVote({ dir, chat, cli, pollId: r.json.id, waitMs }) };
   }
   if (cmd === 'routine') {
     const sub = args._[1];

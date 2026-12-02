@@ -378,6 +378,11 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
   function prepareJobDir(primary, siblings, tier) {
     const dir = path.join(paths.jobs, `${stamp(now())}-${primary.key}-${tier}`);
     ensureDir(dir);
+    // The same prompt's earlier hops and attempts: if one read the web, this run counts as having read it too.
+    try {
+      const earlier = fs.readdirSync(paths.jobs).find((d) => d !== path.basename(dir) && d.includes(`-${primary.key}-`) && fs.existsSync(path.join(paths.jobs, d, 'web.json')));
+      if (earlier) fs.writeFileSync(path.join(dir, 'web.json'), JSON.stringify({ ...readJson(path.join(paths.jobs, earlier, 'web.json'), {}), from: earlier }), { mode: 0o600 });
+    } catch { /* no jobs folder yet */ }
     const copyReq = (job, name) => copyRequest(dir, job, name);
     if (primary.kind === 'routine') {
       fs.writeFileSync(path.join(dir, 'request.md'), [

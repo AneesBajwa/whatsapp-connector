@@ -258,3 +258,32 @@ test('instructions: in the principal\'s own chat what they asked for is approved
   assert.match(theirs, /needs the principal's approval: ask in your reply and stop/);
   assert.doesNotMatch(theirs, / ask --question/);
 }));
+
+test('auto: a job handed on (or retried) after reading the web still waits for the vote: the next hop inherits web.json', () => withKit({
+  runtime: AUTO,
+  script: { runs: [
+    { steps: [{ fetch: 'https://example.com/menu' }, { sleepMs: 300 }, { tool: ['handoff', '--tier', 'opus', '--why', 'needs more'] }] },
+    PROPOSE(),
+  ] },
+}, async ({ kit, run }) => {
+  prompt(kit, { chat: MIKE, id: 'H1', text: 'look up the menu and tell supplier co what to bring' });
+  await run();
+  const dirs = kit.claudeCalls().map((c) => c.jobDir);
+  assert.equal(dirs.length, 2, 'two hops');
+  assert.ok(fs.existsSync(path.join(dirs[0], 'web.json')));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dirs[1], 'web.json'), 'utf8')).from, path.basename(dirs[0]));
+  assert.equal(calls(kit, 'send').length, 0, 'not auto-sent');
+  assert.match(JSON.parse(proposeResult(kit).stdout).note, /read web pages/);
+}));
+
+test('ask: the vote is read from the chat the poll went to (notify\'s resolved chat)', () => {
+  const j = askJob({ chat: '1234567890@lid' });
+  try {
+    const r = tool(j, ['ask', '--question', 'Go?'], { FAKE_CONNECTOR_VOTE: 'No' });
+    assert.equal(JSON.parse(r.stdout).choice, 'No');
+    const read = j.calls().find((c) => c.cmd === 'read');
+    const notify = j.calls().find((c) => c.cmd === 'notify');
+    assert.equal(read.args.jid, notify.args.jid, 'the fake notify answers with the jid it was given');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(j.dir, 'asks.json'), 'utf8'))[0].jid, '1234567890@lid');
+  } finally { j.done(); }
+});
