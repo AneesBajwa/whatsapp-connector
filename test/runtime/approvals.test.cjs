@@ -232,6 +232,59 @@ test('ask: a message from the principal while it waits ends the wait', async () 
   } finally { j.done(); }
 });
 
+// ---------------------------------------------------------------- bot-tool handover (the principal drives the tab)
+
+const VIEW = `https://mac.tailnet.ts.net:9355/v/${'a'.repeat(32)}`;
+
+test('handover: the live link goes to the principal; tapping Done hands the tab back and tells the run to look again', async () => {
+  const j = askJob();
+  try {
+    const child = spawn(process.execPath, [TOOL, 'handover', '--reason', 'Solve the "I am not a robot" check'], { env: { ...j.env, BOT_VIEW_URL: VIEW } });
+    let stdout = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    await new Promise((r) => setTimeout(r, 1200));
+    const h = JSON.parse(fs.readFileSync(path.join(j.dir, 'handover.json'), 'utf8'));
+    assert.equal(h.state, 'open');
+    assert.equal(h.reason, 'Solve the "I am not a robot" check');
+    const notify = j.calls().find((c) => c.cmd === 'notify');
+    assert.equal(notify.args.jid, MIKE);
+    assert.equal(notify.args.text, `🖐 I need you for a moment: Solve the "I am not a robot" check\n\nOpen this, do it on the page, then tap Done:\n${VIEW}`);
+    fs.writeFileSync(path.join(j.dir, 'handover.json'), JSON.stringify({ ...h, state: 'done' })); // as the live view does on Done
+    await new Promise((r) => child.on('close', r));
+    const out = JSON.parse(stdout);
+    assert.equal(out.done, true);
+    assert.match(out.note, /take a new snapshot before you act/);
+    assert.match(fs.readFileSync(path.join(j.dir, 'tool.log'), 'utf8'), /"cmd":"handover"/, 'the status line goes below it');
+  } finally { j.done(); }
+});
+
+test('handover: no Done within the wait: --wait keeps waiting, --cancel closes it; at most 3; only with a live view in a principal\'s chat', () => {
+  const j = askJob();
+  const V = { BOT_VIEW_URL: VIEW };
+  try {
+    let out = JSON.parse(tool(j, ['handover', '--reason', 'Slide the puzzle piece', '--wait', '1'], V).stdout);
+    assert.equal(out.done, false);
+    assert.match(out.note, /handover --wait.*handover --cancel/);
+    assert.match(tool(j, ['handover', '--reason', 'again'], V).stderr, /one is already open; use handover --wait/);
+    out = JSON.parse(tool(j, ['handover', '--wait', '1'], V).stdout);
+    assert.equal(out.done, false);
+    assert.equal(j.calls().filter((c) => c.cmd === 'notify').length, 1, 'waiting again sends nothing');
+    out = JSON.parse(tool(j, ['handover', '--cancel'], V).stdout);
+    assert.equal(out.cancelled, true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(j.dir, 'handover.json'), 'utf8')).state, 'cancelled');
+    for (let n = 2; n <= 3; n++) {
+      tool(j, ['handover', '--reason', `try ${n}`, '--wait', '1'], V);
+      tool(j, ['handover', '--cancel'], V);
+    }
+    assert.match(tool(j, ['handover', '--reason', 'once more'], V).stderr, /at most 3 per job/);
+    assert.match(tool(j, ['handover', '--reason', 'x']).stderr, /no live view in this run/);
+  } finally { j.done(); }
+  const k = askJob({ canAsk: false });
+  try {
+    assert.match(tool(k, ['handover', '--reason', 'x'], V).stderr, /only in a principal's own chat/);
+  } finally { k.done(); }
+});
+
 test('ask: not outside a principal\'s own chat; a refused poll says to ask in the reply; bad options refused', () => {
   const j = askJob({ canAsk: false });
   try {

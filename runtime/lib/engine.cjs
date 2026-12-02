@@ -32,7 +32,7 @@ const { createQueue, writeAtomic, ensureDir } = require('./queue.cjs');
 const { readRequest, requestStatus, isGroup, attachmentPath } = require('./request.cjs');
 const { writeJob, newKey } = require('./jobseal.cjs');
 const { route } = require('./router.cjs');
-const { claudeArgs, runClaude, writeBrowserMcp } = require('./runner.cjs');
+const { claudeArgs, runClaude, writeBrowserMcp, toolCommand } = require('./runner.cjs');
 const { renderInstructions } = require('./instructions.cjs');
 const { connector } = require('./connector.cjs');
 const memory = require('./memory.cjs');
@@ -543,8 +543,11 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       writeJob(dir, jobFile, sealKey);
     }
     const shots = browserMode === 'chrome' && !!shotEnv.BOT_PROGRESS_SHOTS;
+    const view = shots && liveView ? liveView.open(dir) : null; // same chats as the screenshots
+    const canHandOver = !!(view && jobFile.canAsk);
     const liveNotes = [
       shots ? '- A screenshot of each page you open (and now and then while you work on one) is sent to the chat for you. Use send-image only to show one specific thing.' : '',
+      canHandOver ? `- A CAPTCHA, "are you human" check or puzzle you cannot pass: never try to solve or get around it. Run \`${toolCommand()} handover --reason "<what they need to do, in one line>"\`: the principal gets a link that lets them drive your tab from their phone, and the command returns when they tap Done (or no answer yet: \`handover --wait\`; to give up: \`handover --cancel\`). Then take a new snapshot and carry on. Also for a step on the page only they can do. Never for a password or card number they would type for you.` : '',
       steerable && stream ? '- The sender sees what you are doing and may add a message while you work: you will be told about a file `steer-N.md`. Read it and adjust.' : '',
     ].filter(Boolean);
     const liveNote = liveNotes.length ? `\n## While you work\n${liveNotes.join('\n')}\n` : '';
@@ -559,9 +562,8 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     }) + liveNote + connectorNote, { mode: 0o600 });
     const prompt = 'A new WhatsApp request is in request.md in your working folder. Handle it as your instructions say, using the job tool.';
     const args = claudeArgs({ tier, model: config.claude.models[tier], prompt, instructionsFile, addDirs: [memoryDir], mcpConfigFile: browser, chrome: browserMode === 'chrome', stream, connectors });
-    const env = { ...process.env, BOT_JOB_DIR: dir, BOT_JOB_KEY: sealKey, PATH: `${path.dirname(process.execPath)}:${process.env.PATH || ''}` };
+    const env = { ...process.env, BOT_JOB_DIR: dir, BOT_JOB_KEY: sealKey, PATH: `${path.dirname(process.execPath)}:${process.env.PATH || ''}`, ...(canHandOver ? { BOT_VIEW_URL: view.url } : {}) };
     const control = {};
-    const view = shots && liveView ? liveView.open(dir) : null; // same chats as the screenshots
     const progress = showProgress ? createProgress({ job: primary, dir, settings: config.progress, cli, log, shots, view: view && view.url }) : null;
     const run = { primary, dir, jobFile, sealKey, control, progress, steers: [], stopJob: null, nextSteer: 0, pending: [], closed: false, taken: new Set() };
     extraKeys.set(primary.key, run.taken);

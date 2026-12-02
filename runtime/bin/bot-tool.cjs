@@ -19,6 +19,11 @@
  *   code --repo <name>        (a Claude Code session on an owner-listed repo, opened after the run)
  *                                         a poll to the principal (their own 1:1 chat): waits up to
  *                                         ASK_WAIT_MS for the vote, or returns early on a new message
+ *   handover --reason "<what you need, one line>" | handover --wait | handover --cancel
+ *                                         a CAPTCHA or other check only a person can pass: sends the
+ *                                         live view link (BOT_VIEW_URL, set by the runtime) and lets the
+ *                                         principal drive this run's tab from their phone until they tap
+ *                                         Done; waits like ask (ASK_WAIT_MS), returns early on a new message
  *   routine add --text-file <file> (--daily HH:MM | --weekly "mon HH:MM" | --at YYYY-MM-DDTHH:MM) [--model <tier>] [--as-is]
  *   routine list | routine remove --id <id>      (a principal's own 1:1 chat only)
  *
@@ -141,6 +146,27 @@ function waitForVote({ dir, chat, cli, pollId, waitMs, now = Date.now }) {
     }
     if (now() >= until) return { answered: false, pollId, note: `No vote yet. To keep waiting: ask --poll-id ${pollId}. Otherwise do not take the step: say in your reply what you are waiting for, and stop.` };
     sleepSync(ASK_POLL_MS);
+  }
+}
+
+/** Wait until the principal taps Done on the live view (handover.json state "done"), writes instead, or the wait ends. */
+function waitForHandover({ dir, waitMs, now = Date.now }) {
+  const file = path.join(dir, 'handover.json');
+  const steersAt = (JSON.parse(fs.readFileSync(path.join(dir, 'job.json'), 'utf8')).steers || []).length;
+  const until = now() + waitMs;
+  for (;;) {
+    let h = null;
+    try { h = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none */ }
+    if (h && h.state === 'done') {
+      return { done: true, note: 'The principal tapped Done: they have handed the tab back. The page has changed since you last looked: take a new snapshot before you act, check whether the check was passed, and carry on.' };
+    }
+    const steers = JSON.parse(fs.readFileSync(path.join(dir, 'job.json'), 'utf8')).steers || [];
+    if (steers.length > steersAt) {
+      const s = steers[steers.length - 1];
+      return { done: false, message: s.file, note: `The principal wrote instead: read ${s.file}. The hand-over is still open (they may still be on the page); go by what they wrote. If you no longer need them, run handover --cancel.` };
+    }
+    if (now() >= until) return { done: false, note: 'Not done yet. To keep waiting: handover --wait. To give up: handover --cancel, then say in your reply what is left for them to do, and stop.' };
+    sleepSync(1000);
   }
 }
 
@@ -321,6 +347,40 @@ function runCommand(argv, env) {
     fs.writeFileSync(path.join(dir, 'asks.json'), JSON.stringify(asks, null, 2), { mode: 0o600 });
     return { exit: 0, out: waitForVote({ dir, chat, cli, pollId: r.json.id, waitMs }) };
   }
+  if (cmd === 'handover') {
+    if (!job.canAsk) return fail('bot-tool handover: only in a principal\'s own chat; say in your reply what they need to do, and stop');
+    const view = env.BOT_VIEW_URL;
+    if (!view || !/^https?:\/\/\S+\/v\/[0-9a-f]{32}$/.test(view)) return fail('bot-tool handover: there is no live view in this run. Say in your reply what the principal needs to do on the page, and stop.');
+    const file = path.join(dir, 'handover.json');
+    let h = null;
+    try { h = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none */ }
+    const waitMs = Math.min(Math.max((parseInt(args.wait, 10) || ASK_WAIT_MS / 1000) * 1000, 1000), ASK_WAIT_MS);
+    if (args.cancel) {
+      if (!h || h.state !== 'open') return { exit: 0, out: { cancelled: false, note: 'No hand-over is open.' } };
+      fs.writeFileSync(file, JSON.stringify({ ...h, state: 'cancelled' }), { mode: 0o600 });
+      log({ cmd, op: 'cancel' });
+      return { exit: 0, out: { cancelled: true, note: 'The tab is yours again; the principal can no longer drive it.' } };
+    }
+    if (args.wait !== undefined && !args.reason) {
+      if (!h || h.state !== 'open') return fail('bot-tool handover --wait: no hand-over is open');
+      log({ cmd, op: 'wait' });
+      return { exit: 0, out: waitForHandover({ dir, waitMs }) };
+    }
+    const reason = typeof args.reason === 'string' ? args.reason.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+    if (!reason) return fail('bot-tool handover: needs --reason "<what they need to do, in one line>"');
+    if (h && h.state === 'open') return fail('bot-tool handover: one is already open; use handover --wait');
+    const count = (h && h.count) || 0;
+    if (count >= 3) return fail('bot-tool handover: at most 3 per job. Say in your reply what is left for the principal to do, and stop.');
+    fs.writeFileSync(file, JSON.stringify({ state: 'open', reason, at: new Date().toISOString(), count: count + 1 }), { mode: 0o600 });
+    const text = `🖐 I need you for a moment: ${reason}\n\nOpen this, do it on the page, then tap Done:\n${view}`;
+    const r = cli(['notify', '--jid', job.chat, '--text', text]);
+    log({ cmd, code: r.code });
+    if (r.code !== 0) {
+      fs.writeFileSync(file, JSON.stringify({ state: 'cancelled', reason, count: count + 1 }), { mode: 0o600 });
+      return fail(`bot-tool handover: the message could not be sent (${(r.stderr || 'notify failed').trim().slice(0, 200)}). Say in your reply what they need to do, and stop.`);
+    }
+    return { exit: 0, out: waitForHandover({ dir, waitMs }) };
+  }
   if (cmd === 'routine') {
     const sub = args._[1];
     if (!job.principal) return fail('bot-tool routine: only in a principal\'s own 1:1 chat');
@@ -373,7 +433,7 @@ function runCommand(argv, env) {
     log({ cmd, tier });
     return { exit: 0, out: { handedOff: true, tier, note: 'Stop now: the stronger model takes over and answers.' } };
   }
-  return fail(`bot-tool: unknown command "${cmd || ''}". Commands: ask, code, read, reply, react, download, send-image, send-video, propose, routine, handoff`);
+  return fail(`bot-tool: unknown command "${cmd || ''}". Commands: ask, handover, code, read, reply, react, download, send-image, send-video, propose, routine, handoff`);
 }
 
 if (require.main === module) {
