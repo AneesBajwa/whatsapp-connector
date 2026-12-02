@@ -178,9 +178,10 @@ test('routines and approvals: a member cannot add routines; propose needs a real
   const dir = kit.p('job');
   fs.mkdirSync(dir);
   const job = { chat: SARA, promptId: 'J1', connectorCommand: [process.execPath, path.join(__dirname, 'fake-connector.cjs')], root: kit.root, tier: 'haiku', principal: null };
-  fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(job));
+  const key = require('../../runtime/lib/jobseal.cjs').newKey();
+  require('../../runtime/lib/jobseal.cjs').writeJob(dir, job, key);
   fs.writeFileSync(path.join(dir, 'd.txt'), 'hello');
-  const env = { ...process.env, BOT_JOB_DIR: dir };
+  const env = { ...process.env, BOT_JOB_DIR: dir, BOT_JOB_KEY: key };
   assert.match(botTool.run(['routine', 'add', '--text-file', 'd.txt', '--daily', '07:00'], env).err, /only in a principal's own 1:1 chat/);
   assert.match(botTool.run(['propose', '--to', 'supplier', '--draft-file', 'd.txt', '--summary', 's'], env).err, /--to must be a chat id/);
   assert.match(botTool.run(['propose', '--to', SARA, '--draft-file', 'd.txt', '--summary', 's'], env).err, /that is this chat/);

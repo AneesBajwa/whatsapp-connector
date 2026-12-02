@@ -169,13 +169,15 @@ test('approval: when the poll cannot be sent, the principal is told once how to 
 const { spawn, spawnSync } = require('child_process');
 const os = require('os');
 const TOOL = path.join(__dirname, '..', '..', 'runtime', 'bin', 'bot-tool.cjs');
+const { writeJob, newKey } = require('../../runtime/lib/jobseal.cjs');
 const FAKE_CONNECTOR = path.join(__dirname, 'fake-connector.cjs');
 
 function askJob(over = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-ask-'));
   const log = path.join(dir, 'connector.log');
-  fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify({ chat: MIKE, promptId: 'Q1', kind: 'prompt', connectorCommand: [process.execPath, FAKE_CONNECTOR], root: dir, canAsk: true, ...over }));
-  const env = { ...process.env, BOT_JOB_DIR: dir, FAKE_CONNECTOR_LOG: log };
+  const key = newKey();
+  writeJob(dir, { chat: MIKE, promptId: 'Q1', kind: 'prompt', connectorCommand: [process.execPath, FAKE_CONNECTOR], root: dir, canAsk: true, ...over }, key);
+  const env = { ...process.env, BOT_JOB_DIR: dir, BOT_JOB_KEY: key, FAKE_CONNECTOR_LOG: log };
   const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   return { dir, env, calls, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
@@ -220,7 +222,7 @@ test('ask: a message from the principal while it waits ends the wait', async () 
     child.stdout.on('data', (d) => { stdout += d; });
     await new Promise((r) => setTimeout(r, 1500));
     const job = JSON.parse(fs.readFileSync(path.join(j.dir, 'job.json'), 'utf8'));
-    fs.writeFileSync(path.join(j.dir, 'job.json'), JSON.stringify({ ...job, steers: [{ promptId: 'Q2', file: 'steer-1.md' }] }));
+    writeJob(j.dir, { ...job, steers: [{ promptId: 'Q2', file: 'steer-1.md' }] }, j.env.BOT_JOB_KEY); // as the runtime does
     const started = Date.now();
     await new Promise((r) => child.on('close', r));
     assert.ok(Date.now() - started < 5000, 'returned well before the 90 s wait');

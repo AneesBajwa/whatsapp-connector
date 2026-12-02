@@ -30,6 +30,7 @@ const { spawn } = require('child_process');
 const { runtimePaths } = require('./config.cjs');
 const { createQueue, writeAtomic, ensureDir } = require('./queue.cjs');
 const { readRequest, requestStatus, isGroup, attachmentPath } = require('./request.cjs');
+const { writeJob, newKey } = require('./jobseal.cjs');
 const { route } = require('./router.cjs');
 const { claudeArgs, runClaude, writeBrowserMcp } = require('./runner.cjs');
 const { renderInstructions } = require('./instructions.cjs');
@@ -214,15 +215,16 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
         : '\n## Voice note\nIt could not be transcribed: say so in your reply and ask the sender to type it.\n';
       fs.appendFileSync(path.join(run.dir, name), note);
     }
-    const jobFile = readJson(path.join(run.dir, 'job.json'), {});
+    // From memory, never re-read from the folder (the run can write there; see jobseal.cjs).
+    const jobFile = run.jobFile;
     jobFile.steers = [...(jobFile.steers || []), { promptId: job.promptId, requestFile: job.requestFile, file: name }];
-    writeAtomic(path.join(run.dir, 'job.json'), JSON.stringify(jobFile, null, 2));
+    writeJob(run.dir, jobFile, run.sealKey);
     const sent = run.closed || !run.control.send ? false : run.control.send(STEER_LINE(name));
     if (!sent) {
       // The run is finishing: the message runs on its own after it.
       run.closed = true;
       jobFile.steers = jobFile.steers.filter((s) => s.promptId !== job.promptId);
-      writeAtomic(path.join(run.dir, 'job.json'), JSON.stringify(jobFile, null, 2));
+      writeJob(run.dir, jobFile, run.sealKey);
       inFlight.delete(job.key);
       run.taken.delete(job.key);
       return;
@@ -506,7 +508,8 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     // Remote Control: a principal's own prompt, not a forward; the repos are the owner's list (names only).
     jobFile.canCode = !!(remote && config.remoteControl.enabled && principalDm && isPrompt && !request.forwarded);
     if (jobFile.canCode) jobFile.repos = Object.keys(config.remoteControl.repos);
-    fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(jobFile, null, 2), { mode: 0o600 });
+    const sealKey = newKey();
+    writeJob(dir, jobFile, sealKey);
     const instructionsFile = path.join(dir, 'instructions.md');
     let noBrowserWhy = null;
     let browser = null;
@@ -534,7 +537,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     if (session) {
       browserDirs.set(primary.key, dir);
       jobFile.browser = { mode: 'chrome', session, port: config.browser.chrome.port };
-      fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(jobFile, null, 2), { mode: 0o600 });
+      writeJob(dir, jobFile, sealKey);
     }
     const shots = browserMode === 'chrome' && !!shotEnv.BOT_PROGRESS_SHOTS;
     const liveNotes = [
@@ -553,11 +556,11 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     }) + liveNote + connectorNote, { mode: 0o600 });
     const prompt = 'A new WhatsApp request is in request.md in your working folder. Handle it as your instructions say, using the job tool.';
     const args = claudeArgs({ tier, model: config.claude.models[tier], prompt, instructionsFile, addDirs: [memoryDir], mcpConfigFile: browser, chrome: browserMode === 'chrome', stream, connectors });
-    const env = { ...process.env, BOT_JOB_DIR: dir, PATH: `${path.dirname(process.execPath)}:${process.env.PATH || ''}` };
+    const env = { ...process.env, BOT_JOB_DIR: dir, BOT_JOB_KEY: sealKey, PATH: `${path.dirname(process.execPath)}:${process.env.PATH || ''}` };
     const control = {};
     const view = shots && liveView ? liveView.open(dir) : null; // same chats as the screenshots
     const progress = showProgress ? createProgress({ job: primary, dir, settings: config.progress, cli, log, shots, view: view && view.url }) : null;
-    const run = { primary, dir, control, progress, steers: [], stopJob: null, nextSteer: 0, pending: [], closed: false, taken: new Set() };
+    const run = { primary, dir, jobFile, sealKey, control, progress, steers: [], stopJob: null, nextSteer: 0, pending: [], closed: false, taken: new Set() };
     extraKeys.set(primary.key, run.taken);
     if (steerable && stream) active.set(primary.chat, [...(active.get(primary.chat) || []), run]);
     if (progress) progress.start();

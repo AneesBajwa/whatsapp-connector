@@ -8,6 +8,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
+const { writeJob, newKey } = require('../../runtime/lib/jobseal.cjs');
 const { createRuntimeKit, drain, MIKE, SARA, GROUP } = require('./kit.cjs');
 const { wake } = require('../../runtime/bin/wake.cjs');
 const { loadRuntimeConfig } = require('../../runtime/lib/config.cjs');
@@ -100,13 +101,20 @@ test('run: the reply goes to the prompt\'s own chat, the queue empties, and the 
 test('job tool: it acts only on its own job; files must be in the job folder', () => withKit({}, async (kit) => {
   const dir = kit.p('job');
   fs.mkdirSync(dir);
-  fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify({ chat: MIKE, promptId: 'J1', connectorCommand: [process.execPath, path.join(__dirname, 'fake-connector.cjs')], root: kit.root, tier: 'haiku', hops: 0, maxHandoffs: 2 }));
-  const env = { ...process.env, BOT_JOB_DIR: dir };
+  const key = newKey();
+  writeJob(dir, { chat: MIKE, promptId: 'J1', connectorCommand: [process.execPath, path.join(__dirname, 'fake-connector.cjs')], root: kit.root, tier: 'haiku', hops: 0, maxHandoffs: 2 }, key);
+  const env = { ...process.env, BOT_JOB_DIR: dir, BOT_JOB_KEY: key };
   assert.match(botTool.run(['reply', '--text-file', '../muse-config.json'], env).err, /outside the job folder/);
   assert.match(botTool.run(['react', '--emoji', '💣'], env).err, /--emoji must be one of/);
   assert.match(botTool.run(['handoff', '--tier', 'haiku'], env).err, /stronger model/);
   assert.match(botTool.run(['send', '--jid', SARA], env).err, /unknown command/);
   assert.throws(() => botTool.run(['read'], { ...process.env, BOT_JOB_DIR: '' }), /no job/);
+  // job.json is signed by the runtime: a run that edits it (to change its chat, or anything else) is refused.
+  const signed = fs.readFileSync(path.join(dir, 'job.json'), 'utf8');
+  fs.writeFileSync(path.join(dir, 'job.json'), signed.replace(MIKE, SARA));
+  assert.match(botTool.run(['read'], env).err, /job\.json was changed after the runtime wrote it/);
+  assert.throws(() => botTool.run(['read'], { ...env, BOT_JOB_KEY: '' }), /no job key/);
+  fs.writeFileSync(path.join(dir, 'job.json'), signed);
   assert.equal(botTool.run(['read', '--jid', SARA], env).exit, 0);
   const read = kit.connectorCalls().find((c) => c.cmd === 'read');
   assert.equal(read.args.jid, MIKE, '--jid is ignored: read is pinned to the job\'s chat');
@@ -267,10 +275,11 @@ test('browser: sonnet and opus get the browser with its own profile, and browser
 test('job tool: pictures and videos go only to the job\'s chat, and only from the job folder', () => withKit({}, async (kit) => {
   const dir = kit.p('job');
   fs.mkdirSync(dir);
-  fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify({ chat: MIKE, promptId: 'J1', connectorCommand: [process.execPath, path.join(__dirname, 'fake-connector.cjs')], root: kit.root, tier: 'sonnet' }));
+  const key = newKey();
+  writeJob(dir, { chat: MIKE, promptId: 'J1', connectorCommand: [process.execPath, path.join(__dirname, 'fake-connector.cjs')], root: kit.root, tier: 'sonnet' }, key);
   fs.writeFileSync(path.join(dir, 'shot.png'), 'PNG');
   fs.writeFileSync(path.join(dir, 'walk.mp4'), 'MP4');
-  const env = { ...process.env, BOT_JOB_DIR: dir };
+  const env = { ...process.env, BOT_JOB_DIR: dir, BOT_JOB_KEY: key };
   assert.equal(botTool.run(['send-image', '--file', 'shot.png', '--caption', 'Form filled', '--jid', SARA], env).exit, 0);
   assert.equal(botTool.run(['send-video', '--file', 'walk.mp4'], env).exit, 0);
   assert.match(botTool.run(['send-image', '--file', 'walk.mp4'], env).err, /must be \.png/);

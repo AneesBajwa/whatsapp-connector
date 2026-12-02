@@ -32,6 +32,7 @@ const crypto = require('crypto');
 const { TIERS, runtimePaths } = require('../lib/config.cjs');
 const { parseSchedule, describe } = require('../lib/routines.cjs');
 const { requestStatus, readRequest } = require('../lib/request.cjs');
+const { readJob } = require('../lib/jobseal.cjs');
 const { spawnSync } = require('child_process');
 const os = require('os');
 
@@ -161,7 +162,7 @@ function parseArgs(argv) {
 function loadJob(env = process.env) {
   const dir = env.BOT_JOB_DIR;
   if (!dir || !fs.existsSync(path.join(dir, 'job.json'))) throw new Error('bot-tool: no job (BOT_JOB_DIR is not set by the runtime)');
-  return { dir, job: JSON.parse(fs.readFileSync(path.join(dir, 'job.json'), 'utf8')) };
+  return { dir, job: readJob(dir, env.BOT_JOB_KEY) };
 }
 
 function inside(dir, file) {
