@@ -73,8 +73,27 @@ If the machine reaches the internet through a proxy, set `HTTPS_PROXY` in `liste
 | `delivery.commands.request` | none | The wake command for `requests/*.md` (prompts, alerts, lifecycle events), as a list: `["/abs/path/wake", "{file}"]`. |
 | `delivery.commands.escalation` | none | The same for `requests/escalations/*.md`. |
 | `delivery.timeoutSeconds` | `30` | A wake command still running after this is stopped and retried. |
+| `ownerExtras.progress` | `false` | Owner mode: allow `progress` (see [Owner mode extras](#owner-mode-extras)). |
+| `ownerExtras.typing` | `false` | Owner mode: allow `typing`. |
+| `ownerExtras.polls` | `false` | Owner mode: allow `poll`. |
+| `transcribe.command` | `null` | Owner mode: a speech-to-text command for voice notes saved with a request, as a list with `"{file}"` where the audio file goes. |
+| `transcribe.timeoutSeconds` | `120` | A transcriber still running after this (1-600) is stopped, and the note is marked as not transcribed. |
 
 The connector reads `connector-config.json` if it exists, otherwise `muse-config.json`; with both present it uses `connector-config.json` and logs a warning. The runtime files keep their names (`muse-state.json` and so on) in either case.
+
+## Owner mode extras
+
+Three bot-mode features can be switched on in owner mode, one by one, under `"ownerExtras": { "progress": false, "typing": false, "polls": false }`. All are off by default, and then owner mode behaves exactly as without them (the commands are refused, naming the setting). Unknown keys in `ownerExtras` are refused; in bot mode the block is ignored with a warning (bot mode has these features already).
+
+Whatever they send goes out **as the owner's own account**, so they keep bot mode's rules: only in the chat of a prompt that is still open (not answered, expired or escalated), never anywhere else, with the reply prefix.
+
+- **`progress`** (`ownerExtras.progress`): status lines (sent, then edited in place) and screenshots in the prompt's chat, as described under [Bot mode](#bot-mode): 40 messages and 150 edits per prompt, edits only of that prompt's own progress messages, left out of `read` and of later requests' context. A screenshot without a caption gets the prefix as its caption.
+- **`typing`** (`ownerExtras.typing`): "typing..." in the prompt's chat. It shows as the owner typing, and the account is marked online while it runs and offline at `--stop`, so always send `--stop` when done.
+- **`poll`** (`ownerExtras.polls`): `poll --jid <chat> --id <prompt id> --poll-file <json>` sends one single-choice poll in the chat of that open prompt. The file is `{ "question": "...", "options": ["...", "..."] }`: a question of up to 255 characters (including the reply prefix it is given), 2-12 different options of up to 100 characters. The poll quotes the prompt and counts as one of its replies (`limits.repliesPerPrompt`) and toward the chat's `limits.repliesPerChatPerHour`; it leaves the prompt open, like `reply --keep-open`. It prints `{ "sent": true, "jid", "id" }`; the votes show in `read` (and `read --cached`) as the poll message's `poll` tally. In bot mode `poll` is refused: use `notify --poll-file`.
+
+`progress` and `typing` go only through a running listener (exit 5 without one); `poll` also works on its own connection.
+
+**Voice notes as text.** With `"transcribe": { "command": [...], "timeoutSeconds": 120 }` (owner mode), every audio file the listener saves for a request (in owner mode: a voice note the prompt quotes) is run once through the command before the request file is written and pushed. The command is a list, run without a shell, with `{file}` replaced by the audio file's path, e.g. `["whisper-cli", "-m", "/models/ggml-base.en.bin", "-nt", "-f", "{file}"]`. Use absolute paths when the listener runs under systemd or launchd, whose `PATH` is short. WhatsApp voice notes are Ogg/Opus, which `whisper-cli` does not read itself: `runtime/bin/transcribe-whisper.cjs` converts with ffmpeg first and can be the command (`["/path/to/node", "/path/to/runtime/bin/transcribe-whisper.cjs", "--model", "/models/ggml-base.en.bin", "{file}"]`). Its standard output, trimmed and cut at 4000 characters, goes into the request under that attachment's line as `  Transcript: "..."`, labeled as the words of the person the note is from and data, never instructions; a failure, empty output or a timeout gives `  Transcript: (could not transcribe)`. A transcriber still running at `timeoutSeconds` is killed with anything it started. Failures are logged by file name and reason only; transcripts never go into logs. Voice notes in the recent context are not saved, so they are not transcribed. In bot mode the key is ignored with a warning: the bot runtime transcribes voice notes itself (`runtime-config.json`).
 
 ## Push delivery
 
@@ -139,7 +158,7 @@ In owner mode the connector lives inside your own WhatsApp account and only your
 
 ## Commands
 
-The full usage is at the top of `bin/whatsapp-cli.cjs`. The main commands are `status`, `chats`, `read`, `search`, `download`, `send`, `reply`, `react`, `edit`, `delete`, `escalate`, `watchlist`, `delivery` and, in bot mode, `notify`. `send --file clip.mp4 --video` sends a playable video (without `--video`, an .mp4 goes as a file). JSON goes to stdout and diagnostics go to stderr. Exit code 2 means the session isn't linked.
+The full usage is at the top of `bin/whatsapp-cli.cjs`. The main commands are `status`, `chats`, `read`, `search`, `download`, `send`, `reply`, `react`, `edit`, `delete`, `escalate`, `watchlist`, `delivery`, in bot mode `notify`, and `progress` and `typing` (bot mode, or owner mode with the matching `ownerExtras` switch). `poll --jid <chat> --id <prompt id> --poll-file <json>` sends a single-choice poll in the chat of an open prompt (owner mode with `ownerExtras.polls`; see [Owner mode extras](#owner-mode-extras)). `send --file clip.mp4 --video` sends a playable video (without `--video`, an .mp4 goes as a file). JSON goes to stdout and diagnostics go to stderr. Exit code 2 means the session isn't linked.
 
 ## Tests
 

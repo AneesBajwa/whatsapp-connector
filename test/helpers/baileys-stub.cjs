@@ -234,7 +234,12 @@ const makeWASocket = () => {
         : content.delete ? { protocolMessage: { type: 0, key: content.delete } }
           : content.react ? { reactionMessage: content.react }
             : content.text ? textMessage(content.text)
-              : { documentMessage: {} };
+              // A poll is stored as one, with its secret, as the library builds it.
+              : content.poll ? {
+                pollCreationMessageV3: { name: content.poll.name, options: content.poll.values.map((optionName) => ({ optionName })), selectableOptionsCount: content.poll.selectableCount || 0 },
+                messageContextInfo: { messageSecret: 'stub-secret' },
+              }
+                : { documentMessage: {} };
       const full = { key, message, messageTimestamp: Math.floor(Date.now() / 1000) };
       // Like emitOwnEvents in the library: our own message comes back as an
       // upsert before the caller has the result, then processMessage turns

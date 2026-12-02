@@ -25,5 +25,14 @@
   "health": {
     "alertAfterMinutes": 10
   },
-  "retentionDays": 90
+  "retentionDays": 90,
+  "ownerExtras": {
+    "progress": false,
+    "typing": false,
+    "polls": false
+  },
+  "transcribe": {
+    "command": null,
+    "timeoutSeconds": 120
+  }
 }

@@ -2,7 +2,7 @@
 /**
  * custom.whatsapp — WhatsApp CLI built on Baileys (linked-device protocol).
  *
- * Commands: status, pair, pair-qr, sync, chats, read, search, download, send, edit, delete, react, reply, escalate, watchlist.
+ * Commands: status, pair, pair-qr, sync, chats, read, search, download, send, edit, delete, react, reply, poll, escalate, watchlist.
  * The CLI itself has no approval logic: the approval gate lives in the
  * assistant workflow, and Muse only invokes `send` after the user's explicit
  * approval for that send.
@@ -42,7 +42,9 @@
  *   node whatsapp-cli.cjs notify --jid <principal> (--text "..." | --text-file <path> | --poll-file <json>)   (bot mode: the assistant starts a message to a principal; exit 4 in quiet hours)
  *   node whatsapp-cli.cjs self-test (--text "..." | --text-file <path>)   (bot.selfTest only: a test prompt in this account's own chat; through a running listener only)
  *   node whatsapp-cli.cjs typing --jid <chat> --id <prompt id> [--stop]
- *   node whatsapp-cli.cjs progress --jid <chat> --id <prompt id> (--text "..." [--edit <msg id>] | --file <png|jpg> [--caption "..."])   (bot mode, through a running listener only)   (bot mode: "typing..." in a chat with an open prompt; through a running listener only, exit 5 without one)
+ *     (bot mode, or owner mode with "ownerExtras": { "typing": true }: "typing..." in a chat with an open prompt; through a running listener only, exit 5 without one)
+ *   node whatsapp-cli.cjs progress --jid <chat> --id <prompt id> (--text "..." [--edit <msg id>] | --file <png|jpg> [--caption "..."])
+ *     (bot mode, or owner mode with "ownerExtras": { "progress": true }: a status line or screenshot in an open prompt's chat; through a running listener only)
  *   node whatsapp-cli.cjs send --jid <jid> --file clip.mp4 --video [--caption "..."]   (a playable video; without --video an .mp4 goes as a file)
  *   node whatsapp-cli.cjs edit --jid <jid> --id <message-id> (--text "..." | --text-file <path>)
  *   node whatsapp-cli.cjs delete --jid <jid> --id <message-id>
@@ -56,6 +58,9 @@
  *      requests/escalations/<file> (Kind: escalation), sets ⏳, posts nothing;
  *      off unless muse-config.json has "escalation": { "enabled": true })
  *   node whatsapp-cli.cjs reply ... --after-escalation   (the main agent's answer to an escalated prompt)
+ *   node whatsapp-cli.cjs poll --jid <chat> --id <prompt-id> --poll-file <json {"question": "...", "options": ["...", "..."]}>
+ *     (owner mode with "ownerExtras": { "polls": true }: one single-choice poll in the chat of an open
+ *      prompt, the question prefixed; counts as one of its replies. Read the votes with read. Bot mode: notify)
  *   node whatsapp-cli.cjs watchlist list | add --jid <jid> [--name "..."] | remove --jid <jid>
  *     (add/remove only apply when muse-config.json has "allChats": false; by
  *      default @agent works in every chat. list also shows allChats)
@@ -90,7 +95,7 @@ const { createDelivery, ledgerSummary, ledgerReport } = require('../lib/delivery
 const { onCreated } = require('../lib/request-files.cjs');
 
 const ROOT = path.join(__dirname, '..');
-const COMMANDS = ['status', 'pair', 'pair-qr', 'sync', 'chats', 'read', 'search', 'download', 'send', 'edit', 'delete', 'react', 'reply', 'escalate', 'watchlist', 'delivery', 'notify', 'typing', 'self-test', 'progress'];
+const COMMANDS = ['status', 'pair', 'pair-qr', 'sync', 'chats', 'read', 'search', 'download', 'send', 'edit', 'delete', 'react', 'reply', 'escalate', 'watchlist', 'delivery', 'notify', 'typing', 'self-test', 'progress', 'poll'];
 const DEFAULT_LOCK_WAIT_S = 120;
 const DEFAULT_SYNC_WAIT_S = 45;
 
@@ -379,7 +384,7 @@ async function main() {
 
     await rt.waitForOpen(90000);
     await rt.waitForSync(seconds(args.syncWait, DEFAULT_SYNC_WAIT_S) * 1000);
-    const needsState = ['react', 'reply', 'escalate', 'watchlist', 'send', 'edit', 'delete', 'notify', 'typing', 'self-test', 'progress'].includes(command);
+    const needsState = ['react', 'reply', 'escalate', 'watchlist', 'send', 'edit', 'delete', 'notify', 'typing', 'self-test', 'progress', 'poll'].includes(command);
     let config = needsState ? loadConfig(ROOT, { log }) : null;
     // Self-test outbound lock (lib/selftest.cjs) for every one-shot command, not only those that need the config.
     if (config) installOutboundGuard(rt, config);
