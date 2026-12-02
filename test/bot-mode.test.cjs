@@ -65,3 +65,99 @@ test('owner mode: the expiry alert and the CLI refusals read exactly as before',
     kit.cleanup();
   }
 });
+
+// ---------------------------------------------------------------- config
+
+const { loadConfig, saveWatchlist } = require('../lib/config.cjs');
+
+const SENDERS = [
+  { number: '+14165550123', name: 'Mike', role: 'principal' },
+  { number: '+14165550124', name: 'Sara', role: 'member' },
+];
+const BOT_CONFIG = {
+  mode: 'bot', assistantName: 'Acme Assistant', replyPrefix: 'Acme: ', ownerName: 'Anees',
+  bot: { allowedSenders: SENDERS },
+};
+
+function withConfigDir(fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-config-'));
+  const write = (config, name = 'muse-config.json') => fs.writeFileSync(path.join(dir, name), JSON.stringify(config));
+  try { return fn(dir, write); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('config: owner mode and the name Muse are the defaults', () => withConfigDir((dir, write) => {
+  write({});
+  const c = loadConfig(dir);
+  assert.equal(c.mode, 'owner');
+  assert.equal(c.assistantName, 'Muse');
+  assert.equal(c.replyPrefix, 'Muse: ');
+  assert.equal(c.bot, null);
+  assert.equal(c.limits.promptsPerSenderPerHour, 30);
+}));
+
+test('config: replyPrefix follows assistantName unless it is set', () => withConfigDir((dir, write) => {
+  write({ assistantName: 'Jarvis' });
+  assert.equal(loadConfig(dir).replyPrefix, 'Jarvis: ');
+  write({ assistantName: 'Jarvis', replyPrefix: 'J> ' });
+  assert.equal(loadConfig(dir).replyPrefix, 'J> ');
+}));
+
+test('config: a bot block is read with its defaults', () => withConfigDir((dir, write) => {
+  write(BOT_CONFIG);
+  const c = loadConfig(dir);
+  assert.equal(c.mode, 'bot');
+  assert.deepEqual(c.bot, {
+    allowedSenders: SENDERS, dmRequiresTrigger: false, groupsRequireTrigger: true,
+    approvalText: 'ask the principal in this WhatsApp chat',
+  });
+}));
+
+test('config: bot mode errors name the problem', () => withConfigDir((dir, write) => {
+  const bad = (bot, pattern, extra = {}) => {
+    write({ ...BOT_CONFIG, ...extra, bot });
+    assert.throws(() => loadConfig(dir), pattern);
+  };
+  write({ ...BOT_CONFIG, mode: 'Bot' });
+  assert.throws(() => loadConfig(dir), /mode must be "owner" or "bot" \(got "Bot"\)/);
+  bad(undefined, /bot must be an object/);
+  bad({ allowedSenders: [] }, /allowedSenders must list at least one sender/);
+  bad({ allowedSenders: [SENDERS[1]] }, /at least one sender with "role": "principal"/);
+  bad({ allowedSenders: [{ ...SENDERS[0], number: '4165550123' }] }, /E\.164 form, like "\+14165550123"/);
+  bad({ allowedSenders: [{ ...SENDERS[0], number: '+1 416 555 0123' }] }, /E\.164/);
+  bad({ allowedSenders: [SENDERS[0], { ...SENDERS[1], number: SENDERS[0].number }] }, /\+14165550123 is listed twice/);
+  bad({ allowedSenders: [{ ...SENDERS[0], role: 'admin' }] }, /role must be "principal" or "member" \(got "admin"\)/);
+  bad({ allowedSenders: [{ ...SENDERS[0], name: '' }] }, /name must be 1-60 characters/);
+  bad({ allowedSenders: [{ ...SENDERS[0], name: 'Mike <x@y>' }] }, /name must be 1-60 characters/);
+  bad({ allowedSenders: SENDERS, dmRequiresTrigger: 'no' }, /dmRequiresTrigger must be true or false/);
+  bad({ allowedSenders: SENDERS, approvalText: 'a\nb' }, /approvalText must be one line/);
+  bad({ allowedSenders: SENDERS }, /promptsPerSenderPerHour must be a whole number/, { limits: { promptsPerSenderPerHour: 0 } });
+}));
+
+test('config: an empty replyPrefix is allowed in bot mode only', () => withConfigDir((dir, write) => {
+  write({ ...BOT_CONFIG, replyPrefix: '' });
+  assert.equal(loadConfig(dir).replyPrefix, '');
+  write({ replyPrefix: '' });
+  assert.throws(() => loadConfig(dir), /replyPrefix cannot be empty in owner mode/);
+}));
+
+test('config: a bot block is ignored, with a warning, while mode is owner', () => withConfigDir((dir, write) => {
+  write({ bot: { allowedSenders: 'nonsense' } });
+  const warnings = [];
+  const c = loadConfig(dir, { log: (line) => warnings.push(line) });
+  assert.equal(c.bot, null);
+  assert.ok(warnings.some((w) => /"bot" block is ignored while mode is "owner"/.test(w)), warnings.join('\n'));
+}));
+
+test('config: connector-config.json is preferred when both files exist, and the watchlist is saved to it', () => withConfigDir((dir, write) => {
+  write({ assistantName: 'Old' });
+  write({ assistantName: 'New', allChats: false }, 'connector-config.json');
+  const warnings = [];
+  assert.equal(loadConfig(dir, { log: (line) => warnings.push(line) }).assistantName, 'New');
+  assert.ok(warnings.some((w) => /both connector-config\.json and muse-config\.json exist/.test(w)), warnings.join('\n'));
+  saveWatchlist(dir, [{ jid: '120363000000000001@g.us', name: 'Crew' }]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'connector-config.json'), 'utf8')).watchlist.length, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'muse-config.json'), 'utf8')).watchlist, undefined);
+  fs.rmSync(path.join(dir, 'connector-config.json'));
+  write({ mode: 'nope' }, 'connector-config.json');
+  assert.throws(() => loadConfig(dir), /^Error: connector-config\.json: mode must be/);
+}));

@@ -5,6 +5,7 @@ qr.png
 
 # Your real config (chat IDs, group names, your name). Commit only the example.
 muse-config.json
+connector-config.json
 listener.env
 
 # Runtime data: stored messages, prompts, state, locks, logs.
