@@ -550,3 +550,77 @@ test('bot request: a 1:1 request says how to close a message that needs no answe
   assert.doesNotMatch(body, /The "" prefix/);
   assert.match(body, /^2\. Reply in the chat\. The reply quotes the prompt; it also sets ✅ on the prompt:$/m);
 }));
+
+// ---------------------------------------------------------------- bot mode: reply
+
+test('bot reply: posts "<prefix><answer>" quoting the sender\'s message, then sets ✅', () => withBot({}, async (kit) => {
+  await promptAndWait(kit, dm(MIKE_PN, 'D1', 'when is the concrete pour?'));
+  const r = await cliAsync(kit, ['reply', '--jid', MIKE_PN, '--id', 'D1', '--text', 'Thursday 7am']);
+  assert.equal(r.exit, 0, r.stderr);
+  const [sent] = texts(kit);
+  assert.equal(sent.content.text, 'Acme: Thursday 7am');
+  assert.equal(sent.jid, MIKE_PN);
+  assert.equal(sent.quoted.id, 'D1');
+  assert.equal(sent.quoted.fromMe, false, 'the quoted message is the sender\'s, not ours');
+  assert.equal(sent.quoted.text, 'when is the concrete pour?');
+  const last = reactions(kit).at(-1);
+  assert.equal(last.emoji, '✅');
+  assert.equal(last.key.fromMe, false);
+  assert.match(readRequest(kit), /^Status: answered$/m);
+}));
+
+test('bot reply: in a group the quote and the ✅ carry the sender', () => withBot({}, async (kit) => {
+  await promptAndWait(kit, inGroup(MIKE_PN, 'G1', '@agent what is the gate code?'));
+  const r = await cliAsync(kit, ['reply', '--jid', GROUP, '--id', 'G1', '--text', '4411']);
+  assert.equal(r.exit, 0, r.stderr);
+  assert.equal(texts(kit)[0].quoted.fromMe, false);
+  assert.equal(reactions(kit).at(-1).key.participant, MIKE_PN);
+}));
+
+test('bot reply: with an empty prefix the answer is posted as written', () => withBot({
+  config: { ...BOT_CONFIG, replyPrefix: '' },
+}, async (kit) => {
+  await promptAndWait(kit, dm(MIKE_PN, 'D1', 'hello'));
+  const r = await cliAsync(kit, ['reply', '--jid', MIKE_PN, '--id', 'D1', '--text', 'Hi Mike']);
+  assert.equal(r.exit, 0, r.stderr);
+  assert.equal(texts(kit)[0].content.text, 'Hi Mike');
+}));
+
+test('bot reply: a message that was not a prompt is refused, in bot-mode words', () => withBot({}, async (kit) => {
+  await expectIgnored(kit, [dm(STRANGER_PN, 'S1', 'hello')]);
+  const r = await cliAsync(kit, ['reply', '--jid', STRANGER_PN, '--id', 'S1', '--text', 'hi']);
+  assert.equal(r.exit, 1);
+  assert.match(r.stderr, /S1 is not a prompt from an allowed sender in .*; Acme Assistant only replies to prompts from allowed senders/);
+  assert.equal(texts(kit).length, 0);
+}));
+
+test('bot reply: in a chat with disappearing messages, the answer disappears too', () => withBot({}, async (kit) => {
+  await promptAndWait(kit, dm(MIKE_PN, 'E1', null, { message: { extendedTextMessage: { text: 'hi', contextInfo: { expiration: 604800 } } } }));
+  const r = await cliAsync(kit, ['reply', '--jid', MIKE_PN, '--id', 'E1', '--text', 'hello']);
+  assert.equal(r.exit, 0, r.stderr);
+  assert.equal(texts(kit)[0].ephemeralExpiration, 604800);
+}));
+
+test('bot reply: ✅ by hand closes a message that needs no answer', () => withBot({}, async (kit) => {
+  await promptAndWait(kit, dm(MIKE_PN, 'N1', 'thanks!'));
+  const r = await cliAsync(kit, ['react', '--jid', MIKE_PN, '--id', 'N1', '--emoji', '✅']);
+  assert.equal(r.exit, 0, r.stderr);
+  assert.match(readRequest(kit), /^Status: answered$/m);
+  assert.equal(kit.readJson('muse-state.json').prompts[`${MIKE_PN}/N1`].status, 'answered');
+  assert.equal(texts(kit).length, 0);
+}));
+
+test('bot reply: the chat\'s other JID form reaches the same prompt', () => withBot({}, async (kit) => {
+  // Both forms on the message: the store learns that MIKE_PN and MIKE_LID are one chat.
+  await promptAndWait(kit, dm(MIKE_PN, 'Z1', 'hello', { alt: MIKE_LID }));
+  await promptAndWait(kit, dm(MIKE_PN, 'Z2', 'thanks', { alt: MIKE_LID }), 2);
+  const r = await cliAsync(kit, ['reply', '--jid', MIKE_LID, '--id', 'Z1', '--text', 'hi']);
+  assert.equal(r.exit, 0, r.stderr);
+  assert.equal(texts(kit)[0].content.text, 'Acme: hi');
+  const c = await cliAsync(kit, ['react', '--jid', MIKE_LID, '--id', 'Z2', '--emoji', '✅']);
+  assert.equal(c.exit, 0, c.stderr);
+  const prompts = kit.readJson('muse-state.json').prompts;
+  const z = (id) => prompts[`${MIKE_PN}/${id}`] || prompts[`${MIKE_LID}/${id}`];
+  assert.equal(z('Z1').status, 'answered');
+  assert.equal(z('Z2').status, 'answered');
+}));
