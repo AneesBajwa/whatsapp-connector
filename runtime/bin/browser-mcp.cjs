@@ -234,7 +234,11 @@ function createProxy({ jobDir, opts = {}, toClient, toServer, clock = Date.now }
     if (Array.isArray(msg)) { toClient({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'batches are not supported' } }); return; }
     if (msg.method === 'tools/list') listIds.add(msg.id);
     if (msg.method === 'tools/call') {
-      const why = checkCall(msg.params, jobDir, counter, opts);
+      // The job has read the owner's mail or calendar (the runtime's flag): no more browsing in it.
+      const ctl = process.env.BOT_CONTROL_DIR;
+      const why = ctl && fs.existsSync(path.join(ctl, 'mail.json'))
+        ? 'this task has read the owner\'s mail or calendar, so the browser is off for the rest of it. Answer with what you have, and say that a new message can use the browser'
+        : checkCall(msg.params, jobDir, counter, opts);
       if (why) {
         toClient({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: `Refused: ${why}.` }], isError: true } });
         return;

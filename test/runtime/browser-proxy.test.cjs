@@ -100,3 +100,37 @@ test('browser proxy: this machine and the local network are refused; public site
   }
   for (const u of ['https://example.com', 'https://www.example.com/path?q=1', 'http://8.8.8.8', 'about:blank', 'https://172.15.0.1']) assert.equal(okUrl(u), true, u);
 });
+
+test('proxy: once the runtime flags that the job read mail (control/mail.json), every browser call is refused', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'proxy-'));
+  const ctl = fs.mkdtempSync(path.join(os.tmpdir(), 'proxy-ctl-'));
+  const log = path.join(dir, 'server.log');
+  const fake = path.join(dir, 'fake-server.cjs');
+  fs.writeFileSync(fake, `
+    const fs = require('fs'); let buf = '';
+    process.stdin.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\\n')) >= 0) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
+      fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(m) + '\\n');
+      if (m.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: 'ok' }] } }) + '\\n');
+    } });`);
+  const child = spawn(process.execPath, [PROXY], { env: { ...process.env, BOT_JOB_DIR: dir, BOT_CONTROL_DIR: ctl, BOT_BROWSER_COMMAND: JSON.stringify([process.execPath, fake]) }, stdio: ['pipe', 'pipe', 'inherit'] });
+  const replies = new Map();
+  let buf = '';
+  child.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); replies.set(m.id, m); } });
+  const ask = (id, method, params) => { child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`); };
+  const wait = async (n) => { const until = Date.now() + 5000; while (replies.size < n && Date.now() < until) await new Promise((r) => setTimeout(r, 20)); };
+  try {
+    ask(1, 'tools/call', { name: 'agent_browser_open', arguments: { url: 'https://example.com' } });
+    await wait(1);
+    assert.equal(replies.get(1).result.content[0].text, 'ok', 'before: browsing works');
+    fs.writeFileSync(path.join(ctl, 'mail.json'), '{}');
+    ask(2, 'tools/call', { name: 'agent_browser_open', arguments: { url: 'https://example.com/?q=secret' } });
+    ask(3, 'tools/call', { name: 'agent_browser_snapshot', arguments: {} });
+    await wait(3);
+    for (const id of [2, 3]) {
+      assert.equal(replies.get(id).result.isError, true);
+      assert.match(replies.get(id).result.content[0].text, /read the owner's mail or calendar, so the browser is off/);
+    }
+    const seen = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((m) => m.method === 'tools/call');
+    assert.deepEqual(seen.map((m) => m.id), [1], 'nothing after the flag reached the browser');
+  } finally { child.kill(); fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(ctl, { recursive: true, force: true }); }
+});

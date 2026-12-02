@@ -115,6 +115,8 @@ test('google: the local read-only server joins the job\'s mcp.json in a principa
     assert.deepEqual(allowed(a).filter((t) => t.startsWith('mcp__')), ['mcp__google__search_mail', 'mcp__google__read_mail', 'mcp__google__list_events', 'mcp__google__list_calendars']);
     assert.match(fs.readFileSync(path.join(c.G1.jobDir, 'instructions.md'), 'utf8'), /## Mail and calendar[\s\S]*`mcp__google__list_events`[\s\S]*It is now \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d on this Mac/);
     assert.ok(fs.existsSync(path.join(kit.control(c.G1.jobDir), 'web.json')), 'mail counts as outside text');
+    assert.ok(fs.existsSync(path.join(kit.control(c.G1.jobDir), 'mail.json')), 'and turns the browser off for the rest of the job');
+    assert.match(fs.readFileSync(argAfter(c.G1.argv, '--append-system-prompt-file'), 'utf8'), /the browser stops working for the rest of this task/);
     for (const id of ['G2', 'G3', 'G4']) {
       const x = c[id].argv;
       assert.ok(!allowed(x).some((t) => t.startsWith('mcp__google__')), `${id}: no mail tools`);
@@ -131,4 +133,14 @@ test('google: config checks (absolute files; not together with the claude.ai con
     assert.throws(() => load({ google: { enabled: true, clientFile: 'client.json' } }), /google\.clientFile must be an absolute path/);
     assert.throws(() => load({ google: { enabled: true }, connectors: { enabled: true } }), /not both/);
   } finally { kit.cleanup(); }
+});
+
+test('opus in a job that can read mail gets no WebFetch (a URL could carry mail text out); elsewhere it does', () => {
+  const { claudeArgs } = require('../../runtime/lib/runner.cjs');
+  const base = { tier: 'opus', model: 'opus', prompt: 'p', instructionsFile: '/tmp/i.md' };
+  const toolsOf = (a) => a.slice(a.indexOf('--tools') + 1, a.indexOf('--allowedTools'));
+  assert.ok(toolsOf(claudeArgs(base)).includes('WebFetch'));
+  const mail = claudeArgs({ ...base, webFetch: false });
+  assert.ok(!mail.includes('WebFetch'));
+  assert.ok(toolsOf(mail).includes('WebSearch'));
 });

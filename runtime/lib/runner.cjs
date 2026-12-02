@@ -28,10 +28,13 @@ const USAGE_LIMIT = /usage limit|limit reached|rate[ -]?limit|too many requests|
 /** The exact prefix the model must use to run the job tool. */
 const toolCommand = () => `node ${TOOL}`;
 
-function tierTools(tier, { browser, chrome = false }) {
+function tierTools(tier, { browser, chrome = false, webFetch = true }) {
   const tools = ['Bash', 'Read', 'Write', 'Edit'];
   const allowed = [`Bash(${toolCommand()}:*)`, 'Read', 'Write', 'Edit'];
-  if (tier === 'opus') { tools.push('WebSearch', 'WebFetch'); allowed.push('WebSearch', 'WebFetch'); }
+  if (tier === 'opus') { tools.push('WebSearch'); allowed.push('WebSearch'); }
+  // Not in a run that can read mail: a fetched URL could carry an email's text to any site (the browser is
+  // turned off after mail is read; WebFetch cannot be, so it is left out).
+  if (tier === 'opus' && webFetch) { tools.push('WebFetch'); allowed.push('WebFetch'); }
   if (browser && tier !== 'haiku') allowed.push(...Object.keys(BROWSER_TOOLS).filter((t) => !(chrome && CHROME_HIDDEN.has(t))).map((t) => `mcp__browser__${t}`));
   return { tools, allowed };
 }
@@ -41,8 +44,8 @@ function tierTools(tier, { browser, chrome = false }) {
  * stdin as a stream-json user message (runClaude writes it), so more messages
  * can follow while the run works, and every step comes out as it happens.
  */
-function claudeArgs({ tier, model, prompt, instructionsFile, addDirs = [], mcpConfigFile = null, browser = !!mcpConfigFile, chrome = false, stream = false, connectors = null, extraAllowed = [] }) {
-  const { tools, allowed } = tierTools(tier, { browser, chrome });
+function claudeArgs({ tier, model, prompt, instructionsFile, addDirs = [], mcpConfigFile = null, browser = !!mcpConfigFile, chrome = false, stream = false, connectors = null, extraAllowed = [], webFetch = true }) {
+  const { tools, allowed } = tierTools(tier, { browser, chrome, webFetch });
   const args = [
     ...(stream ? ['-p'] : ['-p', prompt]),
     '--model', model,
