@@ -116,6 +116,7 @@ function createLiveView({ settings, chromePort, host = undefined, linkHost = und
     const run = runs.get(m[1]);
     if (!run) { res.writeHead(ended.has(m[1]) ? 410 : 404, headers); res.end(ended.has(m[1]) ? 'This run has ended.' : ''); return; }
     if (!m[2]) {
+      log(`live view: page opened from ${req.socket.remoteAddress}`);
       const nonce = crypto.randomBytes(12).toString('base64');
       res.writeHead(200, { ...headers, 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': `default-src 'none'; img-src blob:; connect-src 'self'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'` });
       res.end(PAGE(nonce, everyMs));
@@ -133,7 +134,18 @@ function createLiveView({ settings, chromePort, host = undefined, linkHost = und
       if (!settings.enabled) return Promise.resolve({ ok: false, why: 'liveView is off' });
       const addr = host === undefined ? tailscaleIp() : host;
       // Links use the MagicDNS name when there is one (it resolves to the same 100.x address on the tailnet).
-      const name = linkHost === undefined ? (host === undefined ? tailscaleName() : null) : linkHost;
+      // How the link names this Mac. WhatsApp makes a tappable link only of a name, not of a bare 100.x address.
+      //   sslip     100-x-y-z.sslip.io: public DNS answers with the 100.x address (works whatever DNS the phone's browser
+      //             uses; probed: Chrome on iOS could not resolve the MagicDNS name with Tailscale DNS on). Only the
+      //             address goes to sslip.io; the token never leaves the tailnet. Reachable only on the tailnet.
+      //   magicdns  machine.tailnet.ts.net: needs the viewing browser to use Tailscale DNS
+      //   ip        the bare address (not tappable in WhatsApp)
+      const how = settings.linkName || 'sslip';
+      const name = linkHost !== undefined ? linkHost
+        : host !== undefined ? null
+          : how === 'magicdns' ? tailscaleName()
+            : how === 'sslip' && /^100\.\d+\.\d+\.\d+$/.test(addr) ? `${addr.replace(/\./g, '-')}.sslip.io`
+              : null;
       if (!addr) return Promise.resolve({ ok: false, why: 'no Tailscale address (is Tailscale running?)' });
       return new Promise((resolve) => {
         server = http.createServer((req, res) => { handle(req, res).catch(() => { try { res.writeHead(500); res.end(); } catch { /* sent */ } }); });

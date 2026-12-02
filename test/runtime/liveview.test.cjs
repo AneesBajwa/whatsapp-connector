@@ -84,3 +84,4 @@ test('progress: with a live view the first status line (with the link) goes out 
     assert.match(sent[0][sent[0].indexOf('--text') + 1], /Watch live:\nhttp:\/\/100\.1\.2\.3:9355\/v\/abc/);
   } finally { await pr.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
