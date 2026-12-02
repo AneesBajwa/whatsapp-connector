@@ -239,3 +239,36 @@ test('prefix: an empty reply prefix matches nothing and adds nothing', () => {
   assert.equal(hasPrefix('muse: hi', 'Muse: '), true);
   assert.equal(withPrefix('hi', 'Muse: '), 'Muse: hi');
 });
+
+// ---------------------------------------------------------------- sender resolution
+
+const { createSenders } = require('../lib/senders.cjs');
+
+const MIKE_PN = '14165550123@s.whatsapp.net';
+const MIKE_LID = '900000000000001@lid';
+const SARA_PN = '14165550124@s.whatsapp.net';
+const STRANGER_PN = '14165559999@s.whatsapp.net';
+const STRANGER_LID = '900000000000009@lid';
+
+test('senders: phone-number and LID forms resolve to the allowlist entry; anything else fails closed', () => {
+  const aliases = { [MIKE_LID]: MIKE_PN };
+  const senders = createSenders(botConfig(), { alias: (jid) => aliases[jid] || null });
+  const from = (senderJid, senderAltJid, extra = {}) => senders.resolve({ fromMe: false, senderJid, senderAltJid, ...extra });
+
+  assert.equal(from(MIKE_PN).status, 'allowed');
+  assert.equal(from(MIKE_PN).sender.name, 'Mike');
+  assert.equal(from(MIKE_PN).sender.role, 'principal');
+  assert.equal(from('14165550123:7@s.whatsapp.net').status, 'allowed', 'a device part is ignored');
+  assert.equal(from('14165550123@hosted').status, 'allowed', 'the hosted phone-number form');
+  assert.equal(from(STRANGER_LID, SARA_PN).sender.name, 'Sara', 'the alt form on the message');
+  assert.equal(from(MIKE_LID).status, 'allowed', 'a stored alias');
+  assert.equal(from(MIKE_LID).jid, MIKE_LID, 'the JID reported is the one on the message');
+
+  assert.equal(from(STRANGER_PN).status, 'denied');
+  assert.equal(from(MIKE_LID, STRANGER_PN).status, 'denied', 'the number on the message beats a stored alias');
+  assert.deepEqual(from(STRANGER_LID), { status: 'unresolved', jid: STRANGER_LID });
+  assert.equal(from(null).status, 'denied');
+  assert.equal(senders.resolve({ fromMe: true, senderJid: MIKE_PN }).status, 'denied', 'the assistant itself is never a sender');
+  assert.equal(senders.resolve(null).status, 'denied');
+  assert.equal(senders.count, 2);
+});
