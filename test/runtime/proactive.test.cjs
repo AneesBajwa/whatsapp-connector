@@ -242,6 +242,65 @@ test('approval: "ok", "yes" and "no" are messages, not answers; STOP pauses time
   assert.equal(kit.connectorCalls().filter((c) => c.cmd === 'send').length, 0);
 }));
 
+test('approval: with two drafts waiting a typed "1" sends neither; a forwarded "1" is not an answer', () => withPhase3({ script: { runs: [PROPOSE(), PROPOSE('Second draft'), REPLY('That was a forward.')] } }, async ({ kit, run, loops }) => {
+  prompt(kit, { chat: MIKE, id: 'T1', text: 'order concrete' });
+  await run();
+  prompt(kit, { chat: MIKE, id: 'T2', text: 'and order rebar' });
+  await run();
+  assert.deepEqual(loops().actions.map((a) => a.status), ['awaiting', 'awaiting']);
+
+  prompt(kit, { chat: MIKE, id: 'T3', text: '1', forwarded: true });
+  await run();
+  assert.equal(kit.claudeCalls().length, 3, 'the forward went to the model');
+
+  prompt(kit, { chat: MIKE, id: 'T4', text: '1' });
+  await run();
+  assert.equal(kit.claudeCalls().length, 3);
+  assert.equal(kit.connectorCalls().filter((c) => c.cmd === 'send').length, 0, 'nothing sent');
+  const answer = kit.connectorCalls().filter((c) => c.cmd === 'reply').at(-1);
+  assert.equal(answer.args.id, 'T4');
+  assert.match(answer.text, /^2 drafts are waiting for your OK .*vote on the poll/);
+  assert.deepEqual(loops().actions.map((a) => a.status), ['awaiting', 'awaiting']);
+}));
+
+test('routines: a routine run that fails is retried, then the principal gets the fallback by notify and one note later', () => withPhase3({ runtime: { maxAttempts: 2, followUpHours: 1 }, script: { runs: [
+  { steps: [{ write: { 't.txt': 'Check the delivery schedule', 'a.txt': 'Set.' } }, { tool: ['routine', 'add', '--text-file', 't.txt', '--daily', '07:30'] }, { tool: ['reply', '--text-file', 'a.txt'] }] },
+  { exit: 1 }, { exit: 1 },
+] } }, async ({ kit, run, p }) => {
+  prompt(kit, { chat: MIKE, id: 'F1', text: 'every morning check the delivery schedule' });
+  await run();
+  const [routine] = JSON.parse(fs.readFileSync(kit.paths.routines, 'utf8'));
+  kit.advance(routine.nextDue - kit.now() + 1000);
+  await p.tick();
+  const e = kit.engine(p.hooks);
+  for (let i = 0; i < 4; i++) { await drain(kit, e); kit.advance(5 * 60 * 1000); }
+  assert.equal(kit.claudeCalls().length, 3, 'the routine ran twice');
+  const fallback = notifies(kit);
+  assert.equal(fallback.length, 1);
+  assert.equal(fallback[0].args.jid, '+14165550123');
+  assert.equal(kit.runs().filter((r) => r.outcome === 'answered').length, 1, 'only the setup run counts as answered');
+  kit.advance(2 * HOUR);
+  await p.tick();
+  const note = notifies(kit).at(-1);
+  assert.equal(notifies(kit).length, 2);
+  assert.match(note.text, /^Earlier I couldn't finish a request from your routine \(Mike\): "Check the delivery schedule"/);
+}));
+
+test('approval: a send interrupted by a crash is never retried; the principal is told it may not have gone out', () => withPhase3({}, async ({ kit, p, loops }) => {
+  fs.mkdirSync(path.dirname(kit.paths.loops), { recursive: true });
+  fs.writeFileSync(kit.paths.loops, JSON.stringify({ unfinished: [], actions: [{
+    id: 'ax', status: 'sending', createdAt: kit.now(), answeredAt: kit.now(), principal: { name: 'Mike', number: '+14165550123' }, to: SUPPLIER, toName: 'Supplier Co',
+    summary: 'Concrete order', requester: 'Mike', fromChat: MIKE, draftFile: kit.p('nope.txt'), textSent: true, pollId: 'N1', followedUp: false,
+  }] }));
+  await p.tick();
+  await p.tick();
+  assert.equal(loops().actions[0].status, 'failed');
+  assert.equal(kit.connectorCalls().filter((c) => c.cmd === 'send').length, 0);
+  const n = notifies(kit);
+  assert.equal(n.length, 1);
+  assert.match(n[0].text, /^I was stopped while sending the approved message to Supplier Co \(Concrete order\), so it may not have gone out/);
+}));
+
 test('typed answers and schedules', () => {
   assert.equal(typedChoice('ok'), null);
   assert.equal(typedChoice('no'), null);

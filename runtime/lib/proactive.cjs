@@ -170,24 +170,32 @@ function createProactive({ root, config, connectorConfig, now = Date.now, log = 
 
   /** Before any model call: a typed 1/2/3 from a principal with an approval waiting. */
   async function intercept({ primary, siblings, request }) {
-    if (primary.kind !== 'prompt') return false;
+    // A forward is someone else's words: it never approves anything.
+    if (primary.kind !== 'prompt' || request.forwarded) return false;
     const principal = principalOf(connectorConfig, request, primary.chat);
     const choice = principal && typedChoice(request.promptText);
     if (!choice) return false;
     return locked(async () => {
       const loops = loadLoops();
-      const action = loops.actions.filter((a) => a.status === 'awaiting' && a.principal.number === principal.number).sort((a, b) => b.createdAt - a.createdAt)[0];
-      if (!action) return false;
-      const text = await resolve(loops, action, choice);
-      saveLoops(loops);
+      const waiting = loops.actions.filter((a) => a.status === 'awaiting' && a.principal.number === principal.number);
+      if (!waiting.length) return false;
+      // With more than one waiting, a bare "1" could mean either: settle none of them.
+      const action = waiting.length === 1 ? waiting[0] : null;
+      let text;
+      if (action) {
+        text = await resolve(loops, action, choice);
+        saveLoops(loops);
+      } else {
+        text = `${waiting.length} drafts are waiting for your OK (${waiting.map((a) => a.summary).join('; ')}). Please vote on the poll under the one you mean.`;
+      }
       ensureDir(actionsDir);
       const file = path.join(actionsDir, `answer-${primary.promptId}.txt`);
       fs.writeFileSync(file, text, { mode: 0o600 });
       await cli(['reply', '--jid', primary.chat, '--id', primary.promptId, '--text-file', file]);
       fs.rmSync(file, { force: true });
       for (const s of siblings) await cli(['react', '--jid', s.chat, '--id', s.promptId, '--emoji', '✅']);
-      log(`approval ${action.id}: ${choice} (typed)`);
-      return { outcome: 'approval', action: action.id, choice };
+      log(action ? `approval ${action.id}: ${choice} (typed)` : `approval: typed ${choice} with ${waiting.length} waiting; asked to vote`);
+      return { outcome: 'approval', action: action ? action.id : null, choice: action ? choice : 'ambiguous' };
     });
   }
 
@@ -238,8 +246,9 @@ function createProactive({ root, config, connectorConfig, now = Date.now, log = 
   function onUnfinished({ job, request }) {
     return locked(() => {
       const loops = loadLoops();
-      const principal = principalOf(connectorConfig, request, job.chat) || principals[0];
-      loops.unfinished.push({ at: now(), chat: job.chat, from: senderName(request), prompt: oneLine(request && request.promptText, 300), to: principal.number });
+      const to = job.kind === 'routine' ? job.notifyTo : (principalOf(connectorConfig, request, job.chat) || principals[0]).number;
+      const from = job.kind === 'routine' ? `your routine (${job.principalName})` : senderName(request);
+      loops.unfinished.push({ at: now(), chat: job.chat, from, prompt: oneLine(request && request.promptText, 300), to });
       saveLoops(loops);
     }).catch((e) => log(`unfinished: ${e.message}`));
   }
@@ -276,7 +285,12 @@ function createProactive({ root, config, connectorConfig, now = Date.now, log = 
     const loops = loadLoops();
     for (const a of loops.actions) {
       // Only a crash leaves 'sending' behind (sends happen under the lock): never retried.
-      if (a.status === 'sending') { a.status = 'failed'; log(`approval ${a.id}: interrupted mid-send; not retried`); continue; }
+      if (a.status === 'sending') {
+        a.status = 'failed';
+        log(`approval ${a.id}: interrupted mid-send; not retried`);
+        loops.unfinished.push({ at: 0, chat: a.fromChat, to: a.principal.number, text: `I was stopped while sending the approved message to ${a.toName || a.to} (${a.summary}), so it may not have gone out. Please check before asking again.` });
+        continue;
+      }
       if (['unsent', 'awaiting', 'editing'].includes(a.status) && t - a.createdAt > config.pendingHours * HOUR) { a.status = 'expired'; continue; }
       if (needsDelivery(a) && !quiet()) { await deliver(a); saveLoops(loops); }
     }
@@ -294,7 +308,7 @@ function createProactive({ root, config, connectorConfig, now = Date.now, log = 
       const keep = [];
       for (const u of loops.unfinished) {
         if (t - u.at > config.followUpHours * HOUR && due(u)) {
-          const r = await notifyText(u.to, `Earlier I couldn't finish a request from ${u.from}: "${u.prompt}". It may need asking again.`);
+          const r = await notifyText(u.to, u.text || `Earlier I couldn't finish a request from ${u.from}: "${u.prompt}". It may need asking again.`);
           if (r.code === 0) continue;
           u.retryAt = t + RETRY_MS;
         }
