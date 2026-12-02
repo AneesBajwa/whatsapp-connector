@@ -72,3 +72,24 @@ test('connectors: mail and calendar steps in plain words on the status line', ()
   assert.equal(describeTool('mcp__claude_ai_Gmail__search_threads', { query: 'from:boss' }), 'Checking your email');
   assert.equal(describeTool('mcp__claude_ai_Google_Calendar__list_events'), 'Checking your calendar');
 });
+
+test('connectors: a principal\'s routine (the morning briefing) gets them; a routine in a group does not', async () => {
+  const { createQueue } = require('../../runtime/lib/queue.cjs');
+  const kit = createRuntimeKit({ runtime: ON, script: { runs: [{ steps: [{ toolUse: 'mcp__claude_ai_Google_Calendar__list_events' }, { write: { 'a.txt': 'Today: 2 meetings.' } }, { tool: ['reply', '--text-file', 'a.txt'] }] }] } });
+  try {
+    const q = createQueue(kit.paths.queue);
+    q.add({ key: 'routine__r1__1', kind: 'routine', chat: MIKE, promptId: null, routineId: 'r1', text: 'tell me today\'s meetings', notifyTo: '+14165550123', principalName: 'Mike', tier: 'haiku', receivedAt: kit.now(), hops: 0, attempts: 0 });
+    q.add({ key: 'routine__r2__1', kind: 'routine', chat: GROUP, promptId: null, routineId: 'r2', text: 'post today\'s meetings', notifyTo: GROUP, principalName: 'Mike', tier: 'haiku', receivedAt: kit.now(), hops: 0, attempts: 0 });
+    const e = kit.engine({});
+    kit.advance(10000);
+    await drain(kit, e);
+    const calls = kit.claudeCalls();
+    assert.equal(calls.length, 2);
+    const mine = calls.find((x) => x.jobDir.includes('routine__r1'));
+    const grp = calls.find((x) => x.jobDir.includes('routine__r2'));
+    assert.ok(allowed(mine.argv).includes('mcp__claude_ai_Google_Calendar__list_events'));
+    assert.ok(!mine.argv.includes('--strict-mcp-config'));
+    assert.ok(grp.argv.includes('--strict-mcp-config'));
+    assert.ok(!allowed(grp.argv).some((t) => t.startsWith('mcp__claude_ai_')));
+  } finally { kit.cleanup(); }
+});

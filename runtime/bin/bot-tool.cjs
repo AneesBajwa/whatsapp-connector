@@ -101,7 +101,7 @@ function contentCheck(job, args, draft) {
   ].join('\n');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-check-'));
   try {
-    const r = spawnSync(ck.command[0], [...ck.command.slice(1), '-p', '--model', ck.model || 'haiku', '--output-format', 'text', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--disable-slash-commands'], {
+    const r = spawnSync(ck.command[0], [...ck.command.slice(1), '-p', '--model', ck.model || 'haiku', '--output-format', 'text', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence', '--disable-slash-commands'], {
       input: prompt, cwd: tmp, encoding: 'utf8', timeout: (ck.timeoutSeconds || 45) * 1000, env: process.env,
     });
     const out = String(r.stdout || '').trim();
