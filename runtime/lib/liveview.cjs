@@ -112,9 +112,10 @@ function createLiveView({ settings, chromePort, host = undefined, linkHost = und
   async function handle(req, res) {
     const headers = { 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' };
     const m = req.method === 'GET' && /^\/v\/([0-9a-f]{32})(\/frame\.jpg)?(\?.*)?$/.exec(req.url || '');
-    if (!m) { res.writeHead(404, headers); res.end(); return; }
+    // A visible body on 404: a blank page would look the same as a connection that never arrived.
+    if (!m) { res.writeHead(404, headers); res.end('Live view: nothing here.'); return; }
     const run = runs.get(m[1]);
-    if (!run) { res.writeHead(ended.has(m[1]) ? 410 : 404, headers); res.end(ended.has(m[1]) ? 'This run has ended.' : ''); return; }
+    if (!run) { res.writeHead(ended.has(m[1]) ? 410 : 404, headers); res.end(ended.has(m[1]) ? 'This run has ended.' : 'Live view: nothing here.'); return; }
     if (!m[2]) {
       log(`live view: page opened from ${req.socket.remoteAddress}`);
       const nonce = crypto.randomBytes(12).toString('base64');
@@ -149,6 +150,15 @@ function createLiveView({ settings, chromePort, host = undefined, linkHost = und
       if (!addr) return Promise.resolve({ ok: false, why: 'no Tailscale address (is Tailscale running?)' });
       return new Promise((resolve) => {
         server = http.createServer((req, res) => { handle(req, res).catch(() => { try { res.writeHead(500); res.end(); } catch { /* sent */ } }); });
+        // Who reaches the port at all, apart from this Mac: a link that hangs on another device with no line here never left that device.
+        server.on('connection', (sock) => { if (sock.remoteAddress !== addr) log(`live view: connection from ${sock.remoteAddress}`); });
+        // A browser that tries https first sends a TLS hello (first byte 0x16) to this plain-http port; dropping the
+        // connection at once lets it fall back to http instead of waiting.
+        server.on('clientError', (e, sock) => {
+          const tls = e.rawPacket && e.rawPacket[0] === 0x16;
+          log(`live view: ${tls ? 'https attempt (TLS hello) on the http port' : `bad request (${e.code || e.message})`} from ${sock.remoteAddress}`);
+          try { sock.destroy(); } catch { /* gone */ }
+        });
         server.on('error', (e) => { log(`live view: ${e.message}`); server = null; base = null; resolve({ ok: false, why: e.message }); });
         server.listen(settings.port, addr, () => { base = `http://${name || addr}:${server.address().port}`; resolve({ ok: true, url: base }); });
       });
