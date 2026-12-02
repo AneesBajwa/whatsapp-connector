@@ -713,4 +713,14 @@ test('bot: the HD copy of a photo is not a second prompt', () => withBot({ sim: 
   // The same link without the wrapper (HD video, motion photo) is not a prompt either.
   await expectIgnored(kit, [dm(MIKE_PN, 'P3', null, { message: { videoMessage: { mimetype: 'video/mp4', mediaKey: 'k' }, messageContextInfo: hdOf('P1', 5) } })]);
   assert.equal(kit.readJson('muse-state.json').prompts[`${MIKE_PN}/P2`], undefined);
+  // A wrapped message linked for another reason (an album photo) is still a message of its own.
+  await promptAndWait(kit, dm(MIKE_PN, 'P4', null, { message: { associatedChildMessage: { message: { imageMessage: image, messageContextInfo: hdOf('A1', 1) } } } }), 2);
+}));
+
+// ---------------------------------------------------------------- bot mode: learning each allowed sender's LID
+
+test('bot: on connect, the LID behind each allowed number is looked up, so a first message sent by LID alone is recognised', () => withBot({ sim: { lidMap: { [MIKE_LID]: MIKE_PN } } }, async (kit) => {
+  // WhatsApp's own lookup answers number -> LID from its servers; LID -> number only from what the session already holds.
+  await waitUntil(() => kit.exists('store/aliases.json') && JSON.stringify(kit.readJson('store/aliases.json')).includes(MIKE_LID),
+    { what: 'Mike\'s LID learned at connect', timeout: 8000 });
 }));

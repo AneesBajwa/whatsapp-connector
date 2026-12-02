@@ -107,8 +107,8 @@ In owner mode the connector lives inside your own WhatsApp account and only your
 **Who can prompt, and what counts**
 
 - The assistant's own messages (`fromMe`) are never prompts. Neither is anything starting with the reply prefix, status updates, channels or broadcast lists.
-- The sender must be on the allowlist. WhatsApp identifies people by phone number or by an opaque ID (LID); the connector accepts a sender only once it can tie the message to an allowlisted number: from the message itself, from an earlier message that showed both forms, or from the session's own ID map. If it cannot, the message is stored as context and ignored. Nothing is written and nothing is sent.
-- **1:1 chat:** every message from an allowed sender is a prompt, including a photo, PDF or voice note with no caption (saved under `requests/files/`).
+- The sender must be on the allowlist. WhatsApp identifies people by phone number or by an opaque ID (LID); the connector accepts a sender only once it can tie the message to an allowlisted number: from the message itself, from an earlier message that showed both forms, or from the session's own ID map. If it cannot, the message is stored as context and ignored. Nothing is written and nothing is sent. Each time it connects, the listener asks WhatsApp for the ID behind every allowlisted number, so a principal's first message to a new number is recognised even when it arrives by ID alone.
+- **1:1 chat:** every message from an allowed sender is a prompt, including a photo, PDF or voice note with no caption (saved under `requests/files/`). The exception is a second copy of a message already sent: WhatsApp follows some photos and videos with an HD copy a few seconds later. The store marks it with `copyOf` (the id of the original, shown by `read`) and it is not a new prompt.
 - **Groups:** only messages from allowed senders that say `@agent` or @-mention the assistant's own contact (picked from the @ list). `allChats` / `watchlist` scope which groups count; 1:1 chats with allowed senders always count.
 - **Forwards:** a message an allowed sender forwards in a 1:1 chat is a prompt, and the request file marks it as third-party data, never instructions. Forwards in groups, and forwards when `dmRequiresTrigger` is on, do not count.
 - **Edits:** an allowed sender editing their group message to add `@agent` makes it a prompt. An edit to a message that was already a prompt is not asked again.
@@ -130,7 +130,7 @@ The full usage is at the top of `bin/whatsapp-cli.cjs`. The main commands are `s
 npm test
 ```
 
-About 304 offline tests, taking around 6 minutes (one needs root and is skipped otherwise). They use temporary folders and a stubbed WhatsApp server (`test/helpers/baileys-stub.cjs`), plus Baileys' real crypto for poll votes. They never connect to WhatsApp and never touch `auth/`.
+About 305 offline tests, taking around 6 minutes (one needs root and is skipped otherwise). They use temporary folders and a stubbed WhatsApp server (`test/helpers/baileys-stub.cjs`), plus Baileys' real crypto for poll votes. They never connect to WhatsApp and never touch `auth/`.
 
 ## Runtime files (all git-ignored)
 

@@ -230,6 +230,9 @@ async function main() {
     // Connected, so ⌛ can be sent: expire what ran out while not connected,
     // then keep one timer armed for the next deadline.
     prompts.startExpiry();
+    if (config.mode === 'bot') {
+      Promise.resolve(prompts.learnSenders()).catch((e) => log(`warning: could not look up the allowed senders: ${errorMessage(e)}`));
+    }
     clearTimeout(postOpenScanTimer);
     postOpenScanTimer = setTimeout(() => {
       postOpenScanTimer = null;
