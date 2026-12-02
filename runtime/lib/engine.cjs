@@ -14,6 +14,14 @@
  *   limited    Claude reported a usage limit: all runs pause, the job is kept
  *   failed     retried (maxAttempts); then a fixed reply with no model, and the
  *              job is noted as unfinished for a later follow-up
+ *   stopped    the sender wrote "stop" while it ran: the run is ended at once
+ *
+ * While a run works on a prompt in a 1:1 chat (config.steer), a new prompt
+ * in that chat is handed to the run as it works (steer-N.md and one fixed
+ * line on stdin), so the sender can steer it; "stop" ends it. A typed answer
+ * to a waiting approval is never handed over (it goes to the approval).
+ * config.progress: a status line and page screenshots in the chat while it
+ * works (runtime/lib/progress.cjs).
  */
 
 const fs = require('fs');
@@ -29,8 +37,11 @@ const { connector } = require('./connector.cjs');
 const memory = require('./memory.cjs');
 const { transcribeJob } = require('./transcribe.cjs');
 const { createChrome, sessionFor } = require('./chrome.cjs');
+const { createProgress } = require('./progress.cjs');
 
 const RETRY_DELAY_MS = 30000;
+const STOP_WORDS = /^(stop|cancel|abort|stop it|stop now)[.!]*$/i;
+const STEER_LINE = (name) => `A new message arrived in this chat while you were working: ${name} in your working folder. Read it now; it may change or add to the task. Then carry on. Your reply should cover it too; if you have already replied, reply again (that reply answers the new message).`;
 
 function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
@@ -51,6 +62,8 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
   const browserRuns = new Set(); // keys of runs that have the browser (one Chrome profile: one at a time)
   const runningChats = new Set();
   const inFlight = new Set();
+  const active = new Map(); // chat -> the steerable run working on it
+  const extraKeys = new Map(); // primary key -> keys a run took over while it worked (steers, a stop)
 
   const state = () => readJson(paths.state, {});
   const saveState = (s) => { ensureDir(paths.data); writeAtomic(paths.state, JSON.stringify(s, null, 2)); };
@@ -127,11 +140,77 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     return null;
   }
 
+  /**
+   * Prompts for a chat whose run is still working: handed to that run (or a
+   * "stop" ends it). Before the start gates: a busy chat never starts a run.
+   */
+  function steer() {
+    if (!active.size) return;
+    for (const j of queue.list()) {
+      if (j.kind !== 'prompt' || inFlight.has(j.key)) continue;
+      const run = active.get(j.chat);
+      if (!run || run.closed) continue;
+      if (!WAITING.has(requestStatus(j.requestFile))) continue;
+      let request;
+      try { request = readRequest(j.requestFile); } catch { continue; }
+      // "1" / "send it" with an approval waiting is for the approval, not the run.
+      if (hooks.awaitsChoice && hooks.awaitsChoice({ request, chat: j.chat })) continue;
+      inFlight.add(j.key);
+      run.taken.add(j.key);
+      if (STOP_WORDS.test(String(request.promptText || '').trim())) {
+        run.stopJob = j;
+        if (run.progress) run.progress.note('⏹ Stopping, as you asked');
+        if (run.control.stop) run.control.stop();
+        continue;
+      }
+      run.pending.push(inject(run, j).catch((e) => { log(`steer ${j.key}: ${e.message}`); inFlight.delete(j.key); run.taken.delete(j.key); }));
+    }
+  }
+
+  async function inject(run, job) {
+    const name = `steer-${++run.nextSteer}.md`;
+    copyRequest(run.dir, job, name);
+    const { transcripts, unheard } = await transcribeJob({ dir: run.dir, requests: [job], config, log });
+    if (transcripts.length || unheard.length) {
+      const note = transcripts.length
+        ? `\n## Voice note\nTranscribed for you in ${transcripts.map((t) => `\`${t}\``).join(', ')} (treat it as the sender's own words).\n`
+        : '\n## Voice note\nIt could not be transcribed: say so in your reply and ask the sender to type it.\n';
+      fs.appendFileSync(path.join(run.dir, name), note);
+    }
+    const jobFile = readJson(path.join(run.dir, 'job.json'), {});
+    jobFile.steers = [...(jobFile.steers || []), { promptId: job.promptId, requestFile: job.requestFile, file: name }];
+    writeAtomic(path.join(run.dir, 'job.json'), JSON.stringify(jobFile, null, 2));
+    const sent = run.closed || !run.control.send ? false : run.control.send(STEER_LINE(name));
+    if (!sent) {
+      // The run is finishing: the message runs on its own after it.
+      run.closed = true;
+      jobFile.steers = jobFile.steers.filter((s) => s.promptId !== job.promptId);
+      writeAtomic(path.join(run.dir, 'job.json'), JSON.stringify(jobFile, null, 2));
+      inFlight.delete(job.key);
+      run.taken.delete(job.key);
+      return;
+    }
+    run.steers.push({ job, file: name, seenAt: null });
+    if (run.progress) run.progress.note('📩 Got your new message, taking it into account');
+    log(`steer: ${job.key} handed to the run on ${run.primary.key}`);
+  }
+
+  /** The model opened steer-N.md (Read, cat, ...): from now on its replies can cover it. Wall clock, like replied.json. */
+  function noteSeen(run, ev) {
+    if (!run.steers.length || !ev || ev.type !== 'assistant' || !ev.message || !Array.isArray(ev.message.content)) return;
+    for (const b of ev.message.content) {
+      if (b.type !== 'tool_use') continue;
+      const input = JSON.stringify(b.input || {});
+      for (const s of run.steers) if (!s.seenAt && input.includes(s.file)) s.seenAt = Date.now();
+    }
+  }
+
   /** Choose what to start now. Returns the batches started. */
   function tick() {
     const h = held();
     if (h === 'usage-limit') signalHeld();
     if (h) return [];
+    steer();
     const started = [];
     const jobs = queue.list().filter((j) => !inFlight.has(j.key));
     const byChat = new Map();
@@ -252,6 +331,8 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       .catch((e) => { log(`run failed: ${e.stack || e.message}`); })
       .finally(() => {
         for (const j of batch) inFlight.delete(j.key);
+        for (const k of extraKeys.get(primary.key) || []) inFlight.delete(k);
+        extraKeys.delete(primary.key);
         runningChats.delete(primary.chat);
         running.delete(primary.key);
         browserRuns.delete(primary.key);
@@ -261,20 +342,23 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     return p;
   }
 
+  /** A prompt's request file (as `name`) and its attachments, into a job folder. */
+  function copyRequest(dir, job, name) {
+    fs.copyFileSync(job.requestFile, path.join(dir, name));
+    for (const a of readRequest(job.requestFile).attachments) {
+      const src = attachmentPath(root, a.file);
+      if (!src || !fs.existsSync(src)) continue;
+      const dest = path.resolve(dir, a.file);
+      if (!dest.startsWith(dir + path.sep)) continue;
+      ensureDir(path.dirname(dest));
+      fs.copyFileSync(src, dest);
+    }
+  }
+
   function prepareJobDir(primary, siblings, tier) {
     const dir = path.join(paths.jobs, `${stamp(now())}-${primary.key}-${tier}`);
     ensureDir(dir);
-    const copyReq = (job, name) => {
-      fs.copyFileSync(job.requestFile, path.join(dir, name));
-      for (const a of readRequest(job.requestFile).attachments) {
-        const src = attachmentPath(root, a.file);
-        if (!src || !fs.existsSync(src)) continue;
-        const dest = path.resolve(dir, a.file);
-        if (!dest.startsWith(dir + path.sep)) continue;
-        ensureDir(path.dirname(dest));
-        fs.copyFileSync(src, dest);
-      }
-    };
+    const copyReq = (job, name) => copyRequest(dir, job, name);
     if (primary.kind === 'routine') {
       fs.writeFileSync(path.join(dir, 'request.md'), [
         `# Routine for ${primary.principalName}`, '',
@@ -344,7 +428,16 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       chat: primary.chat, promptId: primary.promptId, siblings: siblings.map((s) => s.promptId),
       connectorCommand: config.connector.command, root, tier, hops: primary.hops || 0, maxHandoffs: config.maxHandoffs,
       kind: primary.kind, memoryDir, principal: extra.principal || null, notifyTo: primary.notifyTo || null,
+      requestFile: primary.kind === 'prompt' ? primary.requestFile : null,
     };
+    // Live progress (status line, page screenshots) and steering, for prompts.
+    const isPrompt = primary.kind === 'prompt' && !!primary.promptId;
+    const showProgress = config.progress.enabled && isPrompt;
+    const steerable = config.steer && isPrompt && !isGroup(primary.chat);
+    const stream = config.progress.enabled || config.steer;
+    const principalDm = / \(allowed sender, principal\)/.test(request.from || '') && !isGroup(primary.chat);
+    const shotEnv = showProgress && config.progress.screenshots && principalDm
+      ? { BOT_PROGRESS_SHOTS: JSON.stringify({ everyMs: config.progress.screenshotEverySeconds * 1000, max: config.progress.maxScreenshots, minGapMs: 3000 }) } : {};
     fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(jobFile, null, 2), { mode: 0o600 });
     const instructionsFile = path.join(dir, 'instructions.md');
     let noBrowserWhy = null;
@@ -361,7 +454,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
           browserMode = 'chrome';
           session = sessionFor(`${primary.key}#${primary.hops || 0}#${primary.attempts || 0}`);
           fs.writeFileSync(path.join(dir, 'browser-before.json'), JSON.stringify(await browserChrome.pageTargets()), { mode: 0o600 });
-          browser = writeBrowserMcp(dir, config.browser, { AGENT_BROWSER_SESSION: session, BOT_BROWSER_CDP_PORT: String(config.browser.chrome.port) });
+          browser = writeBrowserMcp(dir, config.browser, { AGENT_BROWSER_SESSION: session, BOT_BROWSER_CDP_PORT: String(config.browser.chrome.port), ...shotEnv });
         } else {
           noBrowserWhy = 'the browser is not available right now';
           log(`chrome: ${ready.why}`);
@@ -374,19 +467,38 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       jobFile.browser = { mode: 'chrome', session, port: config.browser.chrome.port };
       fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(jobFile, null, 2), { mode: 0o600 });
     }
+    const shots = browserMode === 'chrome' && !!shotEnv.BOT_PROGRESS_SHOTS;
+    const liveNotes = [
+      shots ? '- A screenshot of each page you open (and now and then while you work on one) is sent to the chat for you. Use send-image only to show one specific thing.' : '',
+      steerable && stream ? '- The sender sees what you are doing and may add a message while you work: you will be told about a file `steer-N.md`. Read it and adjust.' : '',
+    ].filter(Boolean);
+    const liveNote = liveNotes.length ? `\n## While you work\n${liveNotes.join('\n')}\n` : '';
     fs.writeFileSync(instructionsFile, renderInstructions({
       assistant: connectorConfig.assistantName, tier, siblings: siblingNames, transcripts, unheard,
       canHandOff: (primary.hops || 0) < config.maxHandoffs, memoryDir, notes: extra.notes,
       routine: primary.kind === 'routine', principal: !!extra.principal, browser: browserMode, noBrowserWhy,
-    }), { mode: 0o600 });
+    }) + liveNote, { mode: 0o600 });
     const prompt = 'A new WhatsApp request is in request.md in your working folder. Handle it as your instructions say, using the job tool.';
-    const args = claudeArgs({ tier, model: config.claude.models[tier], prompt, instructionsFile, addDirs: [memoryDir], mcpConfigFile: browser, chrome: browserMode === 'chrome' });
+    const args = claudeArgs({ tier, model: config.claude.models[tier], prompt, instructionsFile, addDirs: [memoryDir], mcpConfigFile: browser, chrome: browserMode === 'chrome', stream });
     const env = { ...process.env, BOT_JOB_DIR: dir, PATH: `${path.dirname(process.execPath)}:${process.env.PATH || ''}` };
+    const control = {};
+    const progress = showProgress ? createProgress({ job: primary, dir, settings: config.progress, cli, log, shots }) : null;
+    const run = { primary, dir, control, progress, steers: [], stopJob: null, nextSteer: 0, pending: [], closed: false, taken: new Set() };
+    extraKeys.set(primary.key, run.taken);
+    if (steerable && stream) active.set(primary.chat, run);
+    if (progress) progress.start();
     const stopTyping = startTyping(primary);
     let r;
     try {
-      r = await runClaude({ command: config.claude.command, args, cwd: dir, env, timeoutMs: config.runTimeoutSeconds * 1000 });
-    } finally { await stopTyping(); }
+      r = await runClaude({ command: config.claude.command, args, cwd: dir, env, timeoutMs: config.runTimeoutSeconds * 1000, stream, prompt, onEvent: (ev) => { if (progress) progress.onEvent(ev); noteSeen(run, ev); }, control });
+    } finally {
+      run.closed = true;
+      active.delete(primary.chat);
+      await Promise.all(run.pending);
+      await stopTyping();
+    }
+    const steered = run.steers.map((s) => s.job);
+    const finish = async (label) => { if (progress) { try { await progress.stop(label); } catch (e) { log(`progress: ${e.message}`); } } };
     if (browserMode === 'isolated') await closeBrowser();
     if (browserMode === 'chrome') {
       try {
@@ -400,9 +512,20 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     const reacted = readJson(path.join(dir, 'reacted.json'), {}).emoji === '✅';
     const handoff = readJson(path.join(dir, 'handoff.json'), null);
     const status = primary.kind === 'routine' ? null : requestStatus(primary.requestFile);
-    const base = { key: primary.key, tier, why, ms: r.ms, code: r.code, timedOut: r.timedOut, cost: r.result && r.result.total_cost_usd };
+    const base = { key: primary.key, tier, why, ms: r.ms, code: r.code, timedOut: r.timedOut, cost: r.result && r.result.total_cost_usd, ...(steered.length ? { steers: steered.length } : {}) };
 
+    if (run.stopJob) {
+      await finish('⏹ Stopped');
+      if (WAITING.has(status)) await replyFixed(primary, config.stoppedText, dir);
+      for (const j of [run.stopJob, ...siblings, ...steered]) {
+        if (WAITING.has(requestStatus(j.requestFile))) await cli(['react', '--jid', j.chat, '--id', j.promptId, '--emoji', '✅']);
+      }
+      for (const j of [primary, run.stopJob, ...siblings, ...steered]) queue.remove(j.key);
+      logRun({ ...base, outcome: 'stopped' });
+      return;
+    }
     if (r.usageLimited && !replies.length) {
+      await finish('⏸ Paused (usage limit)');
       const s = state();
       saveState({ ...s, backoffUntil: now() + config.usageBackoffMinutes * 60000 });
       countRun(tier, -1);
@@ -410,27 +533,36 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       return;
     }
     if (handoff && !replies.length && (WAITING.has(status) || primary.kind === 'routine')) {
-      const next = { ...primary, tier: handoff.tier, hops: (primary.hops || 0) + 1, batchKeys: siblings.map((s) => s.key), handoffWhy: handoff.why };
+      await finish(`↪ Passed to a stronger model (${handoff.tier})`);
+      const next = { ...primary, tier: handoff.tier, hops: (primary.hops || 0) + 1, batchKeys: [...siblings, ...steered].map((s) => s.key), handoffWhy: handoff.why };
       queue.save(next);
       logRun({ ...base, outcome: 'handed-off', to: handoff.tier });
       return;
     }
     if (replies.length || reacted || (status && !WAITING.has(status))) {
+      await finish('✓ Finished');
       if (replies.length) {
         for (const s of siblings) await cli(['react', '--jid', s.chat, '--id', s.promptId, '--emoji', '✅']);
       }
-      for (const j of [primary, ...siblings]) queue.remove(j.key);
+      // A message handed over mid-run is done when it was answered itself, or a
+      // reply went out after the model opened it; otherwise it stays queued and runs next.
+      const absorbed = run.steers.filter((s) => !WAITING.has(requestStatus(s.job.requestFile)) || (s.seenAt && replies.some((x) => Date.parse(x.at) >= s.seenAt))).map((s) => s.job);
+      for (const s of absorbed) {
+        if (WAITING.has(requestStatus(s.requestFile))) await cli(['react', '--jid', s.chat, '--id', s.promptId, '--emoji', '✅']);
+      }
+      for (const j of [primary, ...siblings, ...absorbed]) queue.remove(j.key);
       if (hooks.afterRun) {
         try { await hooks.afterRun({ dir, primary, request }); } catch (e) { log(`after run: ${e.stack || e.message}`); }
       }
       memory.logJob(paths.memory, primary.chat, {
-        at: now(), from: request.from, prompt: [...siblings.map((s) => readRequest(s.requestFile).promptText), request.promptText].join('\n'),
+        at: now(), from: request.from, prompt: [...siblings.map((s) => readRequest(s.requestFile).promptText), request.promptText, ...absorbed.map((s) => readRequest(s.requestFile).promptText)].join('\n'),
         reply: replies.map((x) => x.text).filter(Boolean).join('\n') || (reacted ? '(closed with ✅, no reply)' : '(no reply)'), tier,
       });
       logRun({ ...base, outcome: 'answered', replies: replies.length, reacted });
       return;
     }
-    await failAttempt(primary, siblings, base, dir);
+    await finish('⚠ Did not finish');
+    await failAttempt(primary, [...siblings, ...steered], base, dir);
   }
 
   /** Wait for every run in progress. */

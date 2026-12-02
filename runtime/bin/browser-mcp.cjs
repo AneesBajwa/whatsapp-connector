@@ -15,7 +15,10 @@
  *     still link or redirect anywhere; this only screens addresses it is given;
  *   - writes screenshots only inside the job folder (BOT_JOB_DIR);
  *   - chrome mode: withholds any result once the tab has gone to this machine
- *     or the local network (see createProxy).
+ *     or the local network (see createProxy);
+ *   - chrome mode with BOT_PROGRESS_SHOTS: a screenshot of each new page (and
+ *     of the same page after an action, every so often) into <job>/shots/,
+ *     listed in <job>/progress.jsonl for the runtime to send to the chat.
  *
  * Chrome mode (BOT_BROWSER_CDP_PORT set): the browser is the bot's real,
  * signed-in Chrome. Every call goes out with `--cdp <port> --pin-tab`, so the
@@ -28,6 +31,7 @@
  *   BOT_BROWSER_COMMAND  JSON argv of the real server, e.g. ["agent-browser","mcp"]
  *   BOT_JOB_DIR          the job folder
  *   BOT_BROWSER_CDP_PORT chrome mode: the bot's Chrome debugging port
+ *   BOT_PROGRESS_SHOTS   chrome mode: JSON { everyMs, max, minGapMs } for the page screenshots
  *   AGENT_BROWSER_*      passed on to agent-browser (profile dir, session name)
  */
 
@@ -168,6 +172,33 @@ function pageUrl(result) {
   return d && typeof d.url === 'string' ? d.url : null;
 }
 
+// Calls that change what the page shows without (always) changing its address.
+const ACTION_TOOLS = new Set(['agent_browser_click', 'agent_browser_fill', 'agent_browser_type', 'agent_browser_press', 'agent_browser_select',
+  'agent_browser_check', 'agent_browser_uncheck', 'agent_browser_scroll', 'agent_browser_back', 'agent_browser_forward', 'agent_browser_reload']);
+
+/**
+ * When to screenshot (shots: { everyMs, max, minGapMs }): a page whose address
+ * (without #fragment) differs from the last one shot, or after an action once
+ * everyMs have passed; never closer than minGapMs, never more than max.
+ */
+function createShotPolicy(shots, clock = Date.now) {
+  let count = 0; let lastAt = -Infinity; let lastKey = null;
+  return {
+    want(tool, url) {
+      if (!shots || !/^https?:/i.test(url || '') || tool === 'agent_browser_close' || tool === 'agent_browser_screenshot') return false;
+      const t = clock();
+      if (count >= shots.max || t - lastAt < shots.minGapMs) return false;
+      return url.split('#')[0] !== lastKey || (ACTION_TOOLS.has(tool) && t - lastAt >= shots.everyMs);
+    },
+    took(url) { count += 1; lastAt = clock(); lastKey = String(url || '').split('#')[0]; },
+    count: () => count,
+  };
+}
+
+function noteShot(jobDir, file, url) {
+  fs.appendFileSync(path.join(jobDir, 'progress.jsonl'), `${JSON.stringify({ type: 'shot', file: path.relative(jobDir, file), url, at: new Date().toISOString() })}\n`, { mode: 0o600 });
+}
+
 /** True for a page the bot may not read: one served by this machine or the local network. */
 function isLocalPage(u) {
   try { const url = new URL(u); return /^https?:$/.test(url.protocol) && isLocalHost(url.hostname); } catch { return false; }
@@ -184,11 +215,14 @@ function isLocalPage(u) {
  * result goes back; when it is on this machine or the local network, the
  * result is withheld, the tab is sent to about:blank, and the run is told why.
  */
-function createProxy({ jobDir, opts = {}, toClient, toServer }) {
+function createProxy({ jobDir, opts = {}, toClient, toServer, clock = Date.now }) {
   const listIds = new Set();
-  const callIds = new Set();
+  const callIds = new Map(); // id -> { name, path } of a call the server is working on
   const held = new Map(); // internal get_url id -> the held server response
+  const shooting = new Map(); // internal screenshot id -> { orig, url, file }
   const counter = { n: 0 };
+  const policy = opts.cdpPort && opts.shots ? createShotPolicy(opts.shots, clock) : null;
+  let shotN = 0;
   let internal = 0;
   const extra = () => ['--cdp', String(opts.cdpPort), '--pin-tab'];
 
@@ -203,17 +237,46 @@ function createProxy({ jobDir, opts = {}, toClient, toServer }) {
         toClient({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: `Refused: ${why}.` }], isError: true } });
         return;
       }
-      callIds.add(msg.id);
+      callIds.set(msg.id, { name: msg.params.name, path: msg.params.arguments && msg.params.arguments.path });
     }
     toServer(msg);
+  }
+
+  /** Pass a held result on, after a screenshot of the page when the policy wants one. */
+  function release(orig, url) {
+    if (policy && url && policy.want(orig.tool, url)) {
+      const file = path.join(jobDir, 'shots', `shot-${++shotN}.jpg`);
+      try { fs.mkdirSync(path.dirname(file), { recursive: true }); } catch { /* the call reports it */ }
+      const id = `__bot_shot_${++internal}`;
+      shooting.set(id, { orig, url, file });
+      toServer({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'agent_browser_screenshot', arguments: { path: file, format: 'jpeg', quality: 60, extraArgs: extra() } } });
+      return;
+    }
+    // The model's own screenshot of a page counts as one (and goes to the chat too).
+    if (policy && url && orig.tool === 'agent_browser_screenshot' && orig.shotPath && !orig.msg.result.isError && fs.existsSync(orig.shotPath)) {
+      policy.took(url);
+      try { noteShot(jobDir, orig.shotPath, url); } catch { /* best effort */ }
+    }
+    toClient(orig.msg);
   }
 
   function fromServer(line) {
     let msg;
     try { msg = JSON.parse(line); } catch { return; }
     if (typeof msg.id === 'string' && msg.id.startsWith('__bot_blank_')) return; // our own about:blank
+    if (typeof msg.id === 'string' && shooting.has(msg.id)) {
+      const s = shooting.get(msg.id);
+      shooting.delete(msg.id);
+      if (msg.result && !msg.result.isError && fs.existsSync(s.file)) {
+        policy.took(s.url);
+        try { noteShot(jobDir, s.file, s.url); } catch { /* best effort */ }
+      }
+      toClient(s.orig.msg);
+      return;
+    }
     if (typeof msg.id === 'string' && held.has(msg.id)) {
-      const orig = held.get(msg.id);
+      const h = held.get(msg.id);
+      const orig = h.msg;
       held.delete(msg.id);
       const url = pageUrl(msg.result) || pageUrl(orig.result);
       if (url && isLocalPage(url)) {
@@ -223,7 +286,7 @@ function createProxy({ jobDir, opts = {}, toClient, toServer }) {
         toClient({ jsonrpc: '2.0', id: orig.id, result: { content: [{ type: 'text', text: `Refused: the page went to ${host}, an address on this machine or the local network, which you may not read. The tab was cleared; do not go back there.` }], isError: true } });
         return;
       }
-      toClient(orig);
+      release(h, url);
       return;
     }
     if (listIds.has(msg.id) && msg.result) {
@@ -233,11 +296,12 @@ function createProxy({ jobDir, opts = {}, toClient, toServer }) {
       return;
     }
     if (callIds.has(msg.id)) {
+      const call = callIds.get(msg.id);
       callIds.delete(msg.id);
       if (opts.cdpPort && msg.result) {
         try { recordTargets(jobDir, targetIds(msg.result)); } catch { /* best effort */ }
         const id = `__bot_url_${++internal}`;
-        held.set(id, msg);
+        held.set(id, { msg, tool: call.name, shotPath: call.path });
         toServer({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'agent_browser_get_url', arguments: { extraArgs: extra() } } });
         return;
       }
@@ -251,10 +315,13 @@ function createProxy({ jobDir, opts = {}, toClient, toServer }) {
 function main() {
   const jobDir = fs.realpathSync(process.env.BOT_JOB_DIR || '');
   const command = JSON.parse(process.env.BOT_BROWSER_COMMAND || '["agent-browser","mcp"]');
-  const opts = { cdpPort: process.env.BOT_BROWSER_CDP_PORT ? Number(process.env.BOT_BROWSER_CDP_PORT) : null };
+  let shots = null;
+  try { shots = process.env.BOT_PROGRESS_SHOTS ? JSON.parse(process.env.BOT_PROGRESS_SHOTS) : null; } catch { /* no shots */ }
+  const opts = { cdpPort: process.env.BOT_BROWSER_CDP_PORT ? Number(process.env.BOT_BROWSER_CDP_PORT) : null, shots };
   const env = { ...process.env };
   delete env.BOT_BROWSER_COMMAND;
   delete env.BOT_BROWSER_CDP_PORT;
+  delete env.BOT_PROGRESS_SHOTS;
   const server = spawn(command[0], command.slice(1), { stdio: ['pipe', 'pipe', 'inherit'], env });
   const proxy = createProxy({
     jobDir, opts,
@@ -270,4 +337,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { checkCall, filterTools, isLocalHost, okUrl, targetIds, pageUrl, isLocalPage, createProxy, ALLOW, CHROME_HIDDEN };
+module.exports = { checkCall, filterTools, isLocalHost, okUrl, targetIds, pageUrl, isLocalPage, createProxy, createShotPolicy, ALLOW, CHROME_HIDDEN };

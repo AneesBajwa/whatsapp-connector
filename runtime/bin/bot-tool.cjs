@@ -25,6 +25,19 @@ const { connectorSync } = require('../lib/connector.cjs');
 const crypto = require('crypto');
 const { TIERS, runtimePaths } = require('../lib/config.cjs');
 const { parseSchedule, describe } = require('../lib/routines.cjs');
+const { requestStatus } = require('../lib/request.cjs');
+
+/**
+ * The prompt a reply answers: the job's own, or once that one is answered, the
+ * newest message handed to this run while it worked (job.json steers) that
+ * still waits (a reply to an answered prompt is refused).
+ */
+function replyTarget(job) {
+  const waiting = (f) => ['pending', 'in_progress'].includes(requestStatus(f));
+  if (!Array.isArray(job.steers) || !job.steers.length || !job.requestFile || waiting(job.requestFile)) return job.promptId;
+  const s = [...job.steers].reverse().find((x) => waiting(x.requestFile));
+  return s ? s.promptId : job.promptId;
+}
 
 const JID = /^[0-9A-Za-z.:_-]+@(g\.us|s\.whatsapp\.net|lid)$/;
 
@@ -100,11 +113,12 @@ function runCommand(argv, env) {
     const file = inside(dir, args['text-file']);
     if (!fs.existsSync(file)) return fail(`bot-tool reply: ${args['text-file']} does not exist`);
     if (!fs.readFileSync(file, 'utf8').trim()) return fail('bot-tool reply: the answer file is empty');
-    const a = ['reply', '--jid', job.chat, '--id', job.promptId, '--text-file', file];
+    const target = replyTarget(job);
+    const a = ['reply', '--jid', job.chat, '--id', target, '--text-file', file];
     if (args['keep-open']) a.push('--keep-open');
     const r = cli(a);
     log({ cmd, file: path.basename(file), code: r.code });
-    if (r.code === 0) appendJson(path.join(dir, 'replied.json'), { at: new Date().toISOString(), id: r.json && r.json.id, text: r.json && r.json.text, keepOpen: !!args['keep-open'] });
+    if (r.code === 0) appendJson(path.join(dir, 'replied.json'), { at: new Date().toISOString(), id: r.json && r.json.id, text: r.json && r.json.text, keepOpen: !!args['keep-open'], ...(target !== job.promptId ? { to: target } : {}) });
     return pass(r);
   }
   if (cmd === 'react') {

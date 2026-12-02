@@ -27,6 +27,7 @@ const DEFAULTS = {
   workChats: [],
   fallbackText: "Sorry, I couldn't finish that just now. Please try again in a bit.",
   capText: "I've hit today's limit for this kind of request. Please try again tomorrow.",
+  stoppedText: 'Stopped, as you asked.',
   // mode "chrome": a real, signed-in Google Chrome (runtime/lib/chrome.cjs); "isolated": agent-browser's own profile.
   // who: which jobs get the browser. "principal-dm" (a principal's own 1:1 chat, and their routines),
   // "principals" (any chat where a principal asked), "everyone" (members too).
@@ -39,6 +40,13 @@ const DEFAULTS = {
   typing: true,
   // ⏳ on a prompt held by a Claude usage limit (once per prompt).
   heldSignal: true,
+  // While a run works on a prompt (runtime/lib/progress.cjs, connector `progress`): a status line
+  // after firstAfterSeconds, edited every intervalSeconds; with screenshots, the browser's pages
+  // (chrome mode, a principal's own 1:1 chat): each new page, and every screenshotEverySeconds
+  // while it acts on one, at most maxScreenshots per run.
+  progress: { enabled: true, firstAfterSeconds: 10, intervalSeconds: 10, screenshots: true, screenshotEverySeconds: 10, maxScreenshots: 30 },
+  // A new message in a 1:1 chat while a run works there is handed to that run; "stop" ends it.
+  steer: true,
   pendingHours: 24,
   followUpHours: 4,
 };
@@ -111,7 +119,13 @@ function loadRuntimeConfig(root, connector) {
   posInt(c.transcribe.timeoutSeconds, 'transcribe.timeoutSeconds');
   if (typeof c.typing !== 'boolean') throw new Error('runtime-config.json: "typing" must be true or false');
   if (typeof c.heldSignal !== 'boolean') throw new Error('runtime-config.json: "heldSignal" must be true or false');
-  for (const k of ['fallbackText', 'capText']) {
+  if (typeof c.steer !== 'boolean') throw new Error('runtime-config.json: "steer" must be true or false');
+  for (const k of ['enabled', 'screenshots']) {
+    if (typeof c.progress[k] !== 'boolean') throw new Error(`runtime-config.json: "progress.${k}" must be true or false`);
+  }
+  for (const k of ['firstAfterSeconds', 'intervalSeconds', 'screenshotEverySeconds', 'maxScreenshots']) posInt(c.progress[k], `progress.${k}`);
+  if (c.progress.intervalSeconds < 5) throw new Error('runtime-config.json: "progress.intervalSeconds" must be at least 5');
+  for (const k of ['fallbackText', 'capText', 'stoppedText']) {
     if (typeof c[k] !== 'string' || !c[k].trim()) throw new Error(`runtime-config.json: "${k}" must be text`);
   }
   return c;

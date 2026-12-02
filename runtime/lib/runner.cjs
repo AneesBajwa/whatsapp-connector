@@ -36,18 +36,22 @@ function tierTools(tier, { browser, chrome = false }) {
   return { tools, allowed };
 }
 
-/** argv for one run (without the command itself). */
-function claudeArgs({ tier, model, prompt, instructionsFile, addDirs = [], mcpConfigFile = null, chrome = false }) {
+/**
+ * argv for one run (without the command itself). stream: the prompt goes in on
+ * stdin as a stream-json user message (runClaude writes it), so more messages
+ * can follow while the run works, and every step comes out as it happens.
+ */
+function claudeArgs({ tier, model, prompt, instructionsFile, addDirs = [], mcpConfigFile = null, chrome = false, stream = false }) {
   const { tools, allowed } = tierTools(tier, { browser: !!mcpConfigFile, chrome });
   const args = [
-    '-p', prompt,
+    ...(stream ? ['-p'] : ['-p', prompt]),
     '--model', model,
     '--restricted',
     '--strict-mcp-config',
     '--disable-slash-commands',
     '--no-session-persistence',
     '--permission-mode', 'dontAsk',
-    '--output-format', 'json',
+    ...(stream ? ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['--output-format', 'json']),
     '--append-system-prompt-file', instructionsFile,
     '--tools', ...tools,
     '--allowedTools', ...allowed,
@@ -58,11 +62,23 @@ function claudeArgs({ tier, model, prompt, instructionsFile, addDirs = [], mcpCo
   return args;
 }
 
+/** One stream-json user message. */
+const userLine = (text) => `${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } })}\n`;
+
 /**
  * Spawn the run. Resolves { code, timedOut, result (parsed JSON or null),
- * stdout, stderr, usageLimited, ms }.
+ * stdout, stderr, usageLimited, ms, stopped }.
+ *
+ * stream (the args from claudeArgs({ stream: true })): `prompt` is written to
+ * stdin; each output event goes to onEvent as it arrives; `control` gets
+ * send(text) (another user message while the run works; false once stdin is
+ * closed) and stop() (end the run now). stdin is closed at the first result:
+ * a message already sent is still answered (in one more turn). stdout is not
+ * kept in stream mode (it carries page text), and a usage limit is read from
+ * stderr and the result only.
  */
-function runClaude({ command, args, cwd, env, timeoutMs }) {
+function runClaude({ command, args, cwd, env, timeoutMs, stream = false, prompt = '', onEvent = () => {}, control = null }) {
+  if (stream) return runStream({ command, args, cwd, env, timeoutMs, prompt, onEvent, control });
   const started = Date.now();
   return new Promise((resolve) => {
     let stdout = ''; let stderr = ''; let timedOut = false;
@@ -86,6 +102,57 @@ function runClaude({ command, args, cwd, env, timeoutMs }) {
       resolve({
         code: code === null ? 1 : code, timedOut, result, stdout, stderr,
         usageLimited: !timedOut && (code !== 0 || (result && result.is_error)) && USAGE_LIMIT.test(text),
+        ms: Date.now() - started,
+      });
+    });
+  });
+}
+
+function runStream({ command, args, cwd, env, timeoutMs, prompt, onEvent, control }) {
+  const started = Date.now();
+  return new Promise((resolve) => {
+    let stderr = ''; let timedOut = false; let stopped = false; let open = true; let result = null; let buf = '';
+    let child;
+    try {
+      child = spawn(command[0], [...command.slice(1), ...args], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    } catch (e) {
+      resolve({ code: 1, timedOut: false, result: null, stdout: '', stderr: e.message, usageLimited: false, ms: 0, stopped: false });
+      return;
+    }
+    const kill = (sig) => { try { process.kill(-child.pid, sig); } catch { try { child.kill(sig); } catch { /* gone */ } } };
+    const close = () => { if (open) { open = false; try { child.stdin.end(); } catch { /* gone */ } } };
+    const write = (text) => {
+      if (!open) return false;
+      try { child.stdin.write(userLine(text)); return true; } catch { return false; }
+    };
+    child.stdin.on('error', () => { open = false; });
+    if (control) {
+      control.send = write;
+      control.stop = () => { stopped = true; close(); kill('SIGTERM'); setTimeout(() => kill('SIGKILL'), 5000).unref(); };
+    }
+    write(prompt);
+    const timer = setTimeout(() => { timedOut = true; close(); kill('SIGTERM'); setTimeout(() => kill('SIGKILL'), 5000).unref(); }, timeoutMs);
+    child.stdout.on('data', (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        let ev;
+        try { ev = JSON.parse(line); } catch { continue; }
+        if (ev && ev.type === 'result') { result = ev; close(); }
+        try { onEvent(ev); } catch { /* a progress problem never stops the run */ }
+      }
+    });
+    child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-20000); });
+    child.on('error', (e) => { stderr += e.message; });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (control) { control.send = () => false; control.stop = () => {}; }
+      const text = `${result && result.is_error ? result.result || '' : ''}\n${stderr}`;
+      resolve({
+        code: code === null ? 1 : code, timedOut, result, stdout: '', stderr, stopped,
+        usageLimited: !timedOut && !stopped && (code !== 0 || (result && result.is_error)) && USAGE_LIMIT.test(text),
         ms: Date.now() - started,
       });
     });

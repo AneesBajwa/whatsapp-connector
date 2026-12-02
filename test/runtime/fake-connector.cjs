@@ -43,6 +43,7 @@ if (cmd === 'read') {
   out(f && fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : { jid: args.jid, messages: [], count: 0 });
 }
 if (cmd === 'download') out({ saved: true, file: args.out });
+if (cmd === 'progress') out(args.edit ? { edited: true, jid: args.jid, id: args.edit } : { sent: true, jid: args.jid, id: `G${callNo}`, kind: args.file ? 'image' : 'text' });
 if (cmd === 'send') out({ sent: true, jid: args.jid, id: `S${Date.now()}` });
 if (cmd === 'notify') out({ sent: true, jid: args.jid, id: `N${callNo}`, kind: args['poll-file'] ? 'poll' : 'text', ...(entry.text ? { text: `Acme: ${entry.text}` } : {}) });
 out({ ok: true });

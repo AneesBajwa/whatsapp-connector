@@ -35,6 +35,8 @@ function createRuntimeKit({ runtime = {}, connectorConfig = BOT_CONFIG, script =
     browser: { enabled: true, command: ['agent-browser', 'mcp'], mode: 'isolated', who: 'everyone' },
     typing: false, // the earlier tests count connector calls; signals.test covers these two
     heldSignal: false,
+    progress: { enabled: false }, // the earlier tests run the plain (non-stream) CLI; progress.test covers these
+    steer: false,
     ...runtime,
   }));
   const logs = { claude: p('fake-claude.log'), connector: p('fake-connector.log'), tool: p('fake-tool.log'), script: p('fake-script.json') };

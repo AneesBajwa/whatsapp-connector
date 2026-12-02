@@ -199,6 +199,14 @@ function createProactive({ root, config, connectorConfig, now = Date.now, log = 
     });
   }
 
+  /** Would this prompt settle a waiting approval (a typed 1/2/3 from its principal)? Read-only. */
+  function awaitsChoice({ request, chat }) {
+    if (!request || request.forwarded) return false;
+    const principal = principalOf(connectorConfig, request, chat);
+    if (!principal || !typedChoice(request.promptText)) return false;
+    return loadLoops().actions.some((a) => a.status === 'awaiting' && a.principal.number === principal.number);
+  }
+
   /** Extra context for a run: the draft the principal is editing. Read-only. */
   function prepare({ dir, primary, request }) {
     const principal = principalOf(connectorConfig, request, primary.chat);
@@ -349,7 +357,7 @@ function createProactive({ root, config, connectorConfig, now = Date.now, log = 
     return locked(runTimers).catch((e) => log(`timers: ${e.stack || e.message}`)).finally(() => { busy = false; });
   }
 
-  return { tick, hooks: { intercept, prepare, afterRun, onUnfinished }, typedChoice, describe };
+  return { tick, hooks: { intercept, prepare, afterRun, onUnfinished, awaitsChoice }, typedChoice, describe };
 }
 
 module.exports = { createProactive, typedChoice, principalOf, OPTIONS };
