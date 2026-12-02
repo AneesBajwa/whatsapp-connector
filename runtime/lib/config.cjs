@@ -52,6 +52,16 @@ const DEFAULTS = {
   steer: true,
   // A 1:1 message starting "+ " or "new task:" runs as a task of its own, beside the one already working.
   parallel: true,
+  // The owner's claude.ai connectors (Gmail, Google Calendar), read-only, in a principal's own chat and
+  // their routines. Off by default. Only tools named here run; each must be a search/get/list/suggest tool.
+  connectors: {
+    enabled: false,
+    tools: [
+      'mcp__claude_ai_Gmail__search_threads', 'mcp__claude_ai_Gmail__get_thread', 'mcp__claude_ai_Gmail__get_message',
+      'mcp__claude_ai_Google_Calendar__list_calendars', 'mcp__claude_ai_Google_Calendar__list_events',
+      'mcp__claude_ai_Google_Calendar__get_event', 'mcp__claude_ai_Google_Calendar__search_events',
+    ],
+  },
   // Chrome mode: a view-only live link to a browser run's tab, in its status line (principal's own chat).
   // Served only on this Mac's Tailscale address; off unless Tailscale is set up.
   liveView: { enabled: false, port: 9355, intervalSeconds: 2 },
@@ -141,6 +151,10 @@ function loadRuntimeConfig(root, connector) {
   if (typeof c.heldSignal !== 'boolean') throw new Error('runtime-config.json: "heldSignal" must be true or false');
   if (typeof c.steer !== 'boolean') throw new Error('runtime-config.json: "steer" must be true or false');
   if (typeof c.parallel !== 'boolean') throw new Error('runtime-config.json: "parallel" must be true or false');
+  if (!isObj(c.connectors) || typeof c.connectors.enabled !== 'boolean' || !Array.isArray(c.connectors.tools)) throw new Error('runtime-config.json: "connectors" needs enabled (true/false) and tools (a list)');
+  for (const t of c.connectors.tools) {
+    if (typeof t !== 'string' || !/^mcp__claude_ai_[A-Za-z0-9_]+__(search|get|list|suggest)_[a-z_]+$/.test(t)) throw new Error(`runtime-config.json: connectors.tools: ${JSON.stringify(t)} is not a read-only claude.ai connector tool (search_/get_/list_/suggest_ only)`);
+  }
   if (!isObj(c.liveView) || typeof c.liveView.enabled !== 'boolean') throw new Error('runtime-config.json: "liveView.enabled" must be true or false');
   posInt(c.liveView.port, 'liveView.port');
   posInt(c.liveView.intervalSeconds, 'liveView.intervalSeconds');

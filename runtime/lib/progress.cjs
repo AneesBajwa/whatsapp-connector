@@ -66,6 +66,8 @@ function describeTool(name, input = {}) {
     const c = /bot-tool\.cjs\s+([a-z-]+)/.exec(String(input.command || ''));
     return c ? BOT_TOOL_STEPS[c[1]] || 'Working' : 'Working';
   }
+  if (/^mcp__claude_ai_Gmail__/.test(n)) return 'Checking your email';
+  if (/^mcp__claude_ai_Google_Calendar__/.test(n)) return 'Checking your calendar';
   if (n === 'WebSearch') return `Searching the web: ${clip(input.query, 60)}`;
   if (n === 'WebFetch') return `Fetching ${where(input.url)}`;
   if (n === 'Read') return /request\.md$|earlier-\d+\.md$|steer-\d+\.md$/.test(String(input.file_path || '')) ? 'Reading the request' : 'Reading notes';

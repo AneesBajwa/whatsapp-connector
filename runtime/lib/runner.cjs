@@ -41,20 +41,22 @@ function tierTools(tier, { browser, chrome = false }) {
  * stdin as a stream-json user message (runClaude writes it), so more messages
  * can follow while the run works, and every step comes out as it happens.
  */
-function claudeArgs({ tier, model, prompt, instructionsFile, addDirs = [], mcpConfigFile = null, chrome = false, stream = false }) {
+function claudeArgs({ tier, model, prompt, instructionsFile, addDirs = [], mcpConfigFile = null, chrome = false, stream = false, connectors = null }) {
   const { tools, allowed } = tierTools(tier, { browser: !!mcpConfigFile, chrome });
   const args = [
     ...(stream ? ['-p'] : ['-p', prompt]),
     '--model', model,
     '--restricted',
-    '--strict-mcp-config',
+    // With the owner's connectors: no settings files at all (so no plugin or project MCP servers), which leaves
+    // only the claude.ai connectors; dontAsk refuses every tool not in --allowedTools (probed, 2.1.332).
+    ...(connectors && connectors.length ? ['--setting-sources', ''] : ['--strict-mcp-config']),
     '--disable-slash-commands',
     '--no-session-persistence',
     '--permission-mode', 'dontAsk',
     ...(stream ? ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['--output-format', 'json']),
     '--append-system-prompt-file', instructionsFile,
     '--tools', ...tools,
-    '--allowedTools', ...allowed,
+    '--allowedTools', ...allowed, ...(connectors || []),
   ];
   if (tools.includes('WebFetch')) args.push('--disallowedTools', ...LOOPBACK_FETCH);
   for (const d of addDirs) args.push('--add-dir', d);

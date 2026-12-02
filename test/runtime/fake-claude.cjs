@@ -29,6 +29,7 @@ if (logFile) {
 //   { "say": "text" } / { "think": "text" }   the model's words
 //   { "browse": "https://..." }               a browser tool call (event only)
 //   { "fetch": "https://..." }                a WebFetch tool call (event only)
+//   { "toolUse": "<name>" }                   any tool call by name (event only)
 //   { "sleepMs": n }                          take time
 //   { "waitInput": true }                     wait for the next stdin message
 //   { "read": "steer-1.md" }                  a Read tool call (event only)
@@ -59,6 +60,7 @@ if (process.argv.includes('--input-format')) {
       if (step.think) emit({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: step.think }] } });
       if (step.read) emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: path.join(process.cwd(), step.read) } }] } });
       if (step.browse) emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'mcp__browser__agent_browser_open', input: { url: step.browse } }] } });
+      if (step.toolUse) emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: step.toolUse, input: {} }] } });
       if (step.fetch) emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'WebFetch', input: { url: step.fetch, prompt: 'read it' } }] } });
       if (step.write) for (const [name, body] of Object.entries(step.write)) fs.writeFileSync(path.join(process.cwd(), name), body);
       if (step.tool) {
