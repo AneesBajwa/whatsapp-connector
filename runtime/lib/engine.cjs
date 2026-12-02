@@ -18,6 +18,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { spawn } = require('child_process');
 const { runtimePaths } = require('./config.cjs');
 const { createQueue, writeAtomic, ensureDir } = require('./queue.cjs');
 const { readRequest, requestStatus, isGroup, attachmentPath } = require('./request.cjs');
@@ -132,6 +133,27 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       started.push(start(batch, browser));
     }
     return started;
+  }
+
+  /**
+   * Close the bot's browser session after a browser run (also after a timeout
+   * kill), so the next chat never inherits its tabs. Logins stay in the
+   * profile folder. Needs a command ending in "mcp" (["agent-browser","mcp"]).
+   */
+  function closeBrowser() {
+    const cmd = config.browser.command;
+    if (cmd[cmd.length - 1] !== 'mcp') return Promise.resolve();
+    return new Promise((resolve) => {
+      let child;
+      try {
+        child = spawn(cmd[0], [...cmd.slice(1, -1), 'close'], {
+          stdio: 'ignore', env: { ...process.env, AGENT_BROWSER_SESSION: 'bot-runtime', AGENT_BROWSER_PROFILE: paths.browserProfile },
+        });
+      } catch (e) { log(`browser close: ${e.message}`); resolve(); return; }
+      const timer = setTimeout(() => child.kill('SIGKILL'), 15000);
+      child.on('error', (e) => { clearTimeout(timer); log(`browser close: ${e.message}`); resolve(); });
+      child.on('exit', () => { clearTimeout(timer); resolve(); });
+    });
   }
 
   function usesBrowser(job) {
@@ -254,6 +276,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     const args = claudeArgs({ tier, model: config.claude.models[tier], prompt, instructionsFile, addDirs: [memoryDir], mcpConfigFile: browser });
     const env = { ...process.env, BOT_JOB_DIR: dir, PATH: `${path.dirname(process.execPath)}:${process.env.PATH || ''}` };
     const r = await runClaude({ command: config.claude.command, args, cwd: dir, env, timeoutMs: config.runTimeoutSeconds * 1000 });
+    if (browser) await closeBrowser();
     fs.writeFileSync(path.join(dir, 'claude-result.json'), JSON.stringify({ code: r.code, timedOut: r.timedOut, result: r.result, stderr: r.stderr.slice(-4000) }, null, 2), { mode: 0o600 });
 
     const replies = readJson(path.join(dir, 'replied.json'), []);

@@ -131,6 +131,7 @@ test('approval: in quiet hours the draft waits, and is shown once notify is allo
   await run();
   assert.equal(loops().actions[0].status, 'unsent');
   delete process.env.FAKE_CONNECTOR_QUIET;
+  kit.advance(11 * 60 * 1000); // a held notify is retried after 10 minutes
   await p.tick();
   assert.equal(loops().actions[0].status, 'awaiting');
 }));
@@ -199,7 +200,51 @@ test('unfinished: a request that failed gets one note to the principal after fol
   assert.equal(n[0].text, 'Earlier I couldn\'t finish a request from Sara: "find the rebar invoice". It may need asking again.');
 }));
 
+test('approval: a timer pass during a slow delivery waits its turn: one draft, one poll, never sent twice', () => withPhase3({ script: { runs: [PROPOSE()] } }, async ({ kit, e, p, loops }) => {
+  process.env.FAKE_CONNECTOR_NOTIFY_DELAY_MS = '400';
+  prompt(kit, { chat: MIKE, id: 'C1', text: 'order concrete' });
+  const running = drain(kit, e);
+  const ticks = [];
+  for (let i = 0; i < 8; i++) { await new Promise((r) => setTimeout(r, 150)); ticks.push(p.tick()); }
+  await running;
+  await Promise.all(ticks);
+  await p.tick();
+  delete process.env.FAKE_CONNECTOR_NOTIFY_DELAY_MS;
+  assert.equal(notifies(kit).filter((n) => n.text).length, 1, 'one draft');
+  assert.equal(notifies(kit).filter((n) => n.poll).length, 1, 'one poll');
+  assert.equal(loops().actions[0].status, 'awaiting');
+}));
+
+test('approval: "ok", "yes" and "no" are messages, not answers; STOP pauses timers; a failed notify waits before retrying', () => withPhase3({ script: { runs: [PROPOSE(), REPLY('Noted.'), REPLY('Noted.'), REPLY('Noted.')] } }, async ({ kit, run, loops, p }) => {
+  process.env.FAKE_CONNECTOR_FAIL = 'notify';
+  prompt(kit, { chat: MIKE, id: 'K1', text: 'order concrete' });
+  await run();
+  assert.equal(loops().actions[0].status, 'unsent');
+  const tries = notifies(kit).length;
+  await p.tick();
+  await p.tick();
+  assert.equal(notifies(kit).length, tries, 'no retry within the wait');
+  delete process.env.FAKE_CONNECTOR_FAIL;
+
+  fs.writeFileSync(kit.paths.stop, '');
+  kit.advance(11 * 60 * 1000);
+  assert.equal(p.tick(), null, 'STOP: no timer pass');
+  fs.rmSync(kit.paths.stop);
+  await p.tick();
+  assert.equal(loops().actions[0].status, 'awaiting');
+
+  for (const [id, text] of [['K2', 'ok'], ['K3', 'yes'], ['K4', 'no']]) {
+    prompt(kit, { chat: MIKE, id, text });
+    await run();
+  }
+  assert.equal(kit.claudeCalls().length, 4, 'each went to the model');
+  assert.equal(loops().actions[0].status, 'awaiting');
+  assert.equal(kit.connectorCalls().filter((c) => c.cmd === 'send').length, 0);
+}));
+
 test('typed answers and schedules', () => {
+  assert.equal(typedChoice('ok'), null);
+  assert.equal(typedChoice('no'), null);
   assert.equal(typedChoice(' Send it! '), 'send');
   assert.equal(typedChoice('2'), 'edit');
   assert.equal(typedChoice('Skip for now.'), 'skip');

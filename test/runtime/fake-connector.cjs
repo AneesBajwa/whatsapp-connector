@@ -20,6 +20,7 @@ if (args['poll-file'] && fs.existsSync(args['poll-file'])) entry.poll = JSON.par
 if (logFile) fs.appendFileSync(logFile, `${JSON.stringify(entry)}\n`);
 
 if (process.env.FAKE_CONNECTOR_FAIL === cmd) { process.stderr.write(`${cmd}: failed (fake)\n`); process.exit(1); }
+if (cmd === 'notify' && process.env.FAKE_CONNECTOR_NOTIFY_DELAY_MS) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FAKE_CONNECTOR_NOTIFY_DELAY_MS));
 if (cmd === 'notify' && process.env.FAKE_CONNECTOR_QUIET === '1') { process.stderr.write('notify: quiet hours (21:00-07:00); try again after 07:00\n'); process.exit(4); }
 const callNo = logFile && fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).length : 0;
 

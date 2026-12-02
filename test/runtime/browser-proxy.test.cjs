@@ -91,3 +91,12 @@ test('proxy: end to end over stdio, a refused call never reaches the browser', a
   assert.deepEqual(seen.map((m) => m.id), [1, 3], 'the refused call was never forwarded');
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('browser proxy: this machine and the local network are refused; public sites are not', () => {
+  const { okUrl } = require('../../runtime/bin/browser-mcp.cjs');
+  for (const u of ['http://localhost:3000', 'http://127.0.0.1', 'http://10.0.0.5/admin', 'http://192.168.1.1', 'http://172.20.0.1', 'http://169.254.169.254/latest/meta-data',
+    'http://[::1]:8080', 'http://[fd00::1]/', 'http://nas/', 'http://printer.local', 'http://app.localhost', 'http://user:pw@example.com', 'http://0.0.0.0:9222', 'http://[::ffff:127.0.0.1]/']) {
+    assert.equal(okUrl(u), false, u);
+  }
+  for (const u of ['https://example.com', 'https://www.example.com/path?q=1', 'http://8.8.8.8', 'about:blank', 'https://172.15.0.1']) assert.equal(okUrl(u), true, u);
+});

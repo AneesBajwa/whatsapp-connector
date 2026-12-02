@@ -10,7 +10,9 @@
  *
  *   - lists only the tools in ALLOW, each with only its allowed arguments;
  *   - refuses any other tool, and any call with an argument not on its list;
- *   - lets a URL through only when it is http(s) (or about:blank);
+ *   - lets a URL through only when it is public http(s) (or about:blank): not
+ *     localhost, private/link-local addresses or bare LAN names. Pages can
+ *     still link or redirect anywhere; this only screens addresses it is given;
  *   - writes screenshots only inside the job folder (BOT_JOB_DIR).
  *
  * Environment (set by the runtime in the job's mcp.json):
@@ -55,7 +57,28 @@ const ALLOW = {
 };
 
 const allowedArgs = (name) => new Set([...(ALLOW[name] || []), ...COMMON]);
-const okUrl = (u) => typeof u === 'string' && (/^https?:\/\/[^\s]+$/i.test(u) || u === 'about:blank');
+
+/** This machine and the local network: routers, NAS boxes, dev servers, cloud metadata. Never for a bot run. */
+function isLocalHost(hostname) {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.lan') || h.endsWith('.home.arpa')) return true;
+  if (!h.includes('.') && !h.includes(':')) return true; // a bare name resolves on the LAN
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  }
+  if (h.includes(':')) return h === '::' || h === '::1' || /^f[cd]/.test(h) || /^fe[89ab]/.test(h) || /^::ffff:/.test(h);
+  return false;
+}
+
+function okUrl(u) {
+  if (u === 'about:blank') return true;
+  if (typeof u !== 'string' || !/^https?:\/\/[^\s]+$/i.test(u)) return false;
+  let url;
+  try { url = new URL(u); } catch { return false; }
+  return !url.username && !url.password && !isLocalHost(url.hostname);
+}
 
 /** null when the call may go through (args may be rewritten), else the reason it may not. */
 function checkCall(params, jobDir, counter) {
@@ -65,7 +88,7 @@ function checkCall(params, jobDir, counter) {
   if (typeof args !== 'object' || Array.isArray(args)) return 'arguments must be an object';
   const allowed = allowedArgs(name);
   for (const k of Object.keys(args)) if (!allowed.has(k)) return `the argument "${k}" is not allowed here`;
-  if ('url' in args && !okUrl(args.url)) return 'only http(s) web addresses can be opened';
+  if ('url' in args && !okUrl(args.url)) return 'only http(s) web addresses on the public internet can be opened (not this machine or the local network)';
   if (name === 'agent_browser_screenshot') {
     const ext = args.format === 'jpeg' ? 'jpg' : 'png';
     const want = typeof args.path === 'string' && args.path ? args.path : `screenshot-${++counter.n}.${ext}`;
@@ -142,4 +165,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { checkCall, filterTools, ALLOW };
+module.exports = { checkCall, filterTools, isLocalHost, okUrl, ALLOW };
