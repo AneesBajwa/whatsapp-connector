@@ -10,7 +10,7 @@ const { createGoogleWatch } = require('../../runtime/lib/google-watch.cjs');
 
 test('google watch: refused once -> one note with the renew command; repeats are quiet; back -> one note; network errors never note', async () => {
   const notes = [];
-  let result = new Error('Google token error 400: Token has been expired or revoked.');
+  let result = new Error('Google refused the token request (400): invalid_grant (Token has been expired or revoked.)');
   const w = createGoogleWatch({
     root: '/bot', clientFile: '/bot/runtime-data/google/client.json', tokenFile: '/bot/runtime-data/google/token.json',
     note: (t) => notes.push(t), check: async () => { if (result) throw result; },
@@ -26,6 +26,10 @@ test('google watch: refused once -> one note with the renew command; repeats are
   assert.equal(await w.run(), 'ok');
   result = new Error("could not reach Google's token endpoint (timed out)");
   assert.equal(await w.run(), 'transient');
+  for (const code of [500, 503, 429]) {
+    result = new Error(`Google refused the token request (${code}): backend error`);
+    assert.equal(await w.run(), 'transient', `${code} is Google, not the sign-in`);
+  }
   assert.equal(notes.length, 2, 'a network failure is not a refusal');
   assert.equal(w.failing(), false);
 });

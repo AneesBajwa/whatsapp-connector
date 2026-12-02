@@ -134,7 +134,7 @@ function targetIds(result) {
 
 function recordTargets(jobDir, ids) {
   if (!ids.length) return;
-  const file = path.join(jobDir, 'browser-targets.json');
+  const file = path.join(process.env.BOT_CONTROL_DIR || jobDir, 'browser-targets.json');
   let known = [];
   try { known = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* first */ }
   const all = [...new Set([...known, ...ids])];

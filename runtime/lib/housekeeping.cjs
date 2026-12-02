@@ -67,7 +67,6 @@ function createHousekeeping({ root, paths, settings, log = () => {}, now = Date.
       const full = path.join(paths.jobs, d);
       try { return fs.statSync(full).mtimeMs < cutoff; } catch { return false; }
     });
-    if (!old.length) return 0;
     const seen = new Set(readSeen(seenFile));
     const before = seen.size;
     for (const d of old) { const c = chatOf(d); if (c) seen.add(c); }
@@ -79,6 +78,16 @@ function createHousekeeping({ root, paths, settings, log = () => {}, now = Date.
     let removed = 0;
     for (const d of old) {
       try { fs.rmSync(path.join(paths.jobs, d), { recursive: true, force: true }); removed += 1; } catch (e) { log(`housekeeping: could not remove job ${d}: ${e.message}`); }
+    }
+    // Each job's state folder (runtime-data/control/<job>) goes with it; one whose job is gone, once as old.
+    const ctlRoot = path.join(paths.data, 'control');
+    let ctls = [];
+    try { ctls = fs.readdirSync(ctlRoot); } catch { /* none */ }
+    for (const d of ctls) {
+      const full = path.join(ctlRoot, d);
+      let stale = old.includes(d);
+      if (!stale && !fs.existsSync(path.join(paths.jobs, d))) { try { stale = fs.statSync(full).mtimeMs < cutoff; } catch { /* gone */ } }
+      if (stale) { try { fs.rmSync(full, { recursive: true, force: true }); } catch (e) { log(`housekeeping: could not remove ${d} state: ${e.message}`); } }
     }
     return removed;
   }

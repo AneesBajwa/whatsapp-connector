@@ -85,7 +85,14 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
   // isolated mode: one (agent-browser's own profile is one session).
   const browserRuns = new Set();
   const browserCap = chromeMode ? config.browser.maxConcurrent : 1;
-  const browserDirs = new Map(); // key -> job folder of a chrome run in progress (its tabs: browser-targets.json)
+  const browserDirs = new Map(); // key -> control folder of a chrome run in progress (its tabs: browser-targets.json)
+  /**
+   * A job's state (replied.json, proposal.json, routine-ops.json, handover.json, web.json, its tabs, ...) is kept
+   * in runtime-data/control/<job>, outside the job folder: the model's file tools reach only the job folder, so it
+   * can change that state only through bot-tool and the browser proxy, never by writing the files itself.
+   */
+  const stopPending = new Set(); // keys stopped while between two runs: honoured when the next one starts, or not requeued
+  const controlOf = (dir) => path.join(paths.data, 'control', path.basename(dir));
   const runningChats = new Set();
   const inFlight = new Set();
   const active = new Map(); // chat -> the steerable runs working on it, oldest first
@@ -220,8 +227,11 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       text = statusText({ tasks, queued, now: now() });
     }
     const r = await replyFixed(job, text, dir);
-    queue.remove(job.key);
-    logRun({ key: job.key, outcome: 'quick', cmd, replyCode: r.code });
+    const tries = (job.quickTries || 0) + 1;
+    // The connector was down or busy: tried again in a minute, three times in all, then left to the connector (⌛).
+    if (r.code !== 0 && tries < 3) queue.save({ ...job, quickTries: tries, notBefore: now() + 60000 });
+    else queue.remove(job.key);
+    logRun({ key: job.key, outcome: 'quick', cmd, replyCode: r.code, ...(r.code !== 0 ? { tries } : {}) });
     if (cmd === 'status' && principal && tasks.length && r.code === 0) {
       const p = stopPoll(tasks);
       const sent = await notifyPoll(job.chat, p.question, p.options, 'stop-poll');
@@ -246,12 +256,22 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
    * only in the queue: drop it there and say so, as a stopped run would.
    */
   function stopQueued(key) {
-    const j = queue.list().find((x) => x.key === key);
-    if (!j || inFlight.has(key)) return false;
+    // Between two runs but not idle (the last one is closing, or the next one is starting): stopped where it lands.
+    if (inFlight.has(key)) { stopPending.add(key); return true; }
+    const all = queue.list();
+    const j = all.find((x) => x.key === key);
+    if (!j) return false;
     queue.remove(key);
     const status = j.kind === 'routine' ? null : requestStatus(j.requestFile);
     if (j.kind === 'routine' || WAITING.has(status)) {
       replyFixed(j, config.stoppedText, path.join(paths.data, 'stopped')).catch((err) => log(`stop ${key}: ${err.message}`));
+    }
+    // The messages that went with it (batched, or sent while it ran): done with it, as a stopped run's are.
+    for (const k of j.batchKeys || []) {
+      const s = all.find((x) => x.key === k);
+      if (!s) continue;
+      queue.remove(k);
+      if (s.promptId && WAITING.has(requestStatus(s.requestFile))) cli(['react', '--jid', s.chat, '--id', s.promptId, '--emoji', '✅']).catch((err) => log(`stop ${k}: ${err.message}`));
     }
     logRun({ key, tier: j.tier, outcome: 'stopped', queued: true });
     return true;
@@ -283,6 +303,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
             const t = now();
             queue.add({ key: `retry__${p.retry.key}__${t}`, kind: 'routine', retry: true, retryOf: p.retry.requestFile, chat: p.retry.chat, promptId: null, routineId: null,
               text: p.retry.text, notifyTo: p.retry.chat, principalName: p.retry.name, tier: p.retry.tier, receivedAt: t, hops: 0, attempts: config.maxAttempts - 1 });
+            if (hooks.dropUnfinished) hooks.dropUnfinished(p.retry.key);
             log(`retry poll: trying ${p.retry.key} again`);
           }
         }
@@ -293,7 +314,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
   function steer() {
     if (!active.size) return;
     for (const j of queue.list()) {
-      if (j.kind !== 'prompt' || inFlight.has(j.key)) continue;
+      if (j.kind !== 'prompt' || inFlight.has(j.key) || (j.notBefore && j.notBefore > now())) continue;
       const runs = (active.get(j.chat) || []).filter((r) => !r.closed);
       if (!runs.length) continue;
       if (!WAITING.has(requestStatus(j.requestFile))) continue;
@@ -373,8 +394,8 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     if (!ev || ev.type !== 'assistant' || !ev.message || !Array.isArray(ev.message.content)) return;
     // Mail and calendar text is outside text too (anyone can email the owner).
     const b = ev.message.content.find((x) => x.type === 'tool_use' && /^(WebFetch|WebSearch|mcp__browser__|mcp__claude_ai_|mcp__google__)/.test(String(x.name || '')));
-    if (!b || fs.existsSync(path.join(dir, 'web.json'))) return;
-    try { fs.writeFileSync(path.join(dir, 'web.json'), JSON.stringify({ at: new Date(now()).toISOString(), tool: b.name }), { mode: 0o600 }); } catch { /* best effort: no file means no web seen */ }
+    if (!b || fs.existsSync(path.join(controlOf(dir), 'web.json'))) return;
+    try { fs.writeFileSync(path.join(controlOf(dir), 'web.json'), JSON.stringify({ at: new Date(now()).toISOString(), tool: b.name }), { mode: 0o600 }); } catch { /* best effort: no file means no web seen */ }
   }
 
   function noteSeen(run, ev) {
@@ -517,6 +538,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       .finally(() => {
         for (const j of batch) inFlight.delete(j.key);
         for (const k of extraKeys.get(primary.key) || []) inFlight.delete(k);
+        if (stopPending.delete(primary.key)) stopQueued(primary.key); // a Stop after the hand-off was queued
         extraKeys.delete(primary.key);
         runningChats.delete(laneOf(primary));
         running.delete(primary.key);
@@ -543,11 +565,14 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
   function prepareJobDir(primary, siblings, tier) {
     const dir = path.join(paths.jobs, `${stamp(now())}-${primary.key}-${tier}`);
     ensureDir(dir);
+    const ctl = controlOf(dir);
+    fs.mkdirSync(ctl, { recursive: true, mode: 0o700 });
     // The same prompt's earlier hops and attempts: if one read the web, this run counts as having read it too.
     try {
-      const earlier = fs.readdirSync(paths.jobs).find((d) => d !== path.basename(dir) && d.includes(`-${primary.key}-`) && fs.existsSync(path.join(paths.jobs, d, 'web.json')));
-      if (earlier) fs.writeFileSync(path.join(dir, 'web.json'), JSON.stringify({ ...readJson(path.join(paths.jobs, earlier, 'web.json'), {}), from: earlier }), { mode: 0o600 });
-    } catch { /* no jobs folder yet */ }
+      const all = path.dirname(ctl);
+      const earlier = fs.readdirSync(all).find((d) => d !== path.basename(dir) && d.includes(`-${primary.key}-`) && fs.existsSync(path.join(all, d, 'web.json')));
+      if (earlier) fs.writeFileSync(path.join(ctl, 'web.json'), JSON.stringify({ ...readJson(path.join(all, earlier, 'web.json'), {}), from: earlier }), { mode: 0o600 });
+    } catch { /* none yet */ }
     const copyReq = (job, name) => copyRequest(dir, job, name);
     if (primary.retry) {
       fs.writeFileSync(path.join(dir, 'request.md'), [
@@ -665,14 +690,14 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     if (tier !== 'haiku' && browserAllowed(primary, request)) {
       if (!chromeMode) {
         browserMode = 'isolated';
-        browser = writeBrowserMcp(dir, config.browser, { AGENT_BROWSER_PROFILE: paths.browserProfile, AGENT_BROWSER_SESSION: 'bot-runtime' });
+        browser = writeBrowserMcp(dir, config.browser, { AGENT_BROWSER_PROFILE: paths.browserProfile, AGENT_BROWSER_SESSION: 'bot-runtime', BOT_CONTROL_DIR: controlOf(dir) });
       } else {
         const ready = await browserChrome.ensure();
         if (ready.ok) {
           browserMode = 'chrome';
           session = sessionFor(`${primary.key}#${primary.hops || 0}#${primary.attempts || 0}`);
-          fs.writeFileSync(path.join(dir, 'browser-before.json'), JSON.stringify(await browserChrome.pageTargets()), { mode: 0o600 });
-          browser = writeBrowserMcp(dir, config.browser, { AGENT_BROWSER_SESSION: session, BOT_BROWSER_CDP_PORT: String(config.browser.chrome.port), ...shotEnv });
+          fs.writeFileSync(path.join(controlOf(dir), 'browser-before.json'), JSON.stringify(await browserChrome.pageTargets()), { mode: 0o600 });
+          browser = writeBrowserMcp(dir, config.browser, { AGENT_BROWSER_SESSION: session, BOT_BROWSER_CDP_PORT: String(config.browser.chrome.port), BOT_CONTROL_DIR: controlOf(dir), ...shotEnv });
         } else {
           noBrowserWhy = 'the browser is not available right now';
           log(`chrome: ${ready.why}`);
@@ -682,12 +707,12 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       noBrowserWhy = config.browser.enabled ? 'the browser is only for the owner\'s own requests' : null;
     }
     if (session) {
-      browserDirs.set(primary.key, dir);
+      browserDirs.set(primary.key, controlOf(dir));
       jobFile.browser = { mode: 'chrome', session, port: config.browser.chrome.port };
       writeJob(dir, jobFile, sealKey);
     }
     const shots = browserMode === 'chrome' && !!shotEnv.BOT_PROGRESS_SHOTS;
-    const view = shots && liveView ? liveView.open(dir) : null; // same chats as the screenshots
+    const view = shots && liveView ? liveView.open(controlOf(dir)) : null; // same chats as the screenshots
     const canHandOver = !!(view && jobFile.canAsk && liveView.canControl && liveView.canControl());
     const liveNotes = [
       shots ? '- A screenshot of each page you open (and now and then while you work on one) is sent to the chat for you. Use send-image only to show one specific thing.' : '',
@@ -698,7 +723,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     // A sender's first message ever (no earlier job for this chat): a one-line hello in the answer.
     const chatPrefix = `-${String(primary.key).split('__')[0]}__`;
     let firstTime = false;
-    try { firstTime = primary.kind === 'prompt' && !isGroup(primary.chat) && !request.forwarded && !fs.readdirSync(paths.jobs).some((d) => d !== path.basename(dir) && d.includes(chatPrefix))
+    try { firstTime = primary.kind === 'prompt' && !isGroup(primary.chat) && !request.forwarded && !fs.readdirSync(paths.jobs).some((d) => d !== path.basename(dir) && d.includes(chatPrefix) && !d.includes(`-${primary.key}-`))
       && !readJson(path.join(paths.data, 'seen-chats.json'), []).includes(chatPrefix.slice(1, -2)); } catch { /* no jobs yet */ }
     const welcomeNote = firstTime ? `\n## First message\nThis is the first time ${senderName(request)} has written to you. Start your reply with one short hello: you are ${connectorConfig.assistantName}, and they can write "help" any time to see what you can do. Then answer.\n` : '';
     // The owner's mail and calendar: a principal's own chat (not a forward) and their routines.
@@ -716,7 +741,14 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     }) + liveNote + welcomeNote + connectorNote, { mode: 0o600 });
     const prompt = 'A new WhatsApp request is in request.md in your working folder. Handle it as your instructions say, using the job tool.';
     const args = claudeArgs({ tier, model: config.claude.models[tier], prompt, instructionsFile, addDirs: [memoryDir], mcpConfigFile: mcpFile, browser: !!browser, chrome: browserMode === 'chrome', stream, connectors, extraAllowed: google ? GOOGLE_TOOLS : [] });
-    const env = { ...process.env, BOT_JOB_DIR: dir, BOT_JOB_KEY: sealKey, PATH: `${path.dirname(process.execPath)}:${process.env.PATH || ''}`, ...(canHandOver ? { BOT_VIEW_URL: view.url } : {}) };
+    // The runtime sees what the run reads only through the event stream (noteWeb). Without it, a run that has a
+    // web, browser or mail tool counts as having used it: its messages wait for the principal's OK, and it can set
+    // up no routine and open no coding session.
+    const outsideTools = !!browser || !!google || !!(connectors && connectors.length) || args.includes('WebFetch') || args.includes('WebSearch');
+    if (!stream && outsideTools && !fs.existsSync(path.join(controlOf(dir), 'web.json'))) {
+      fs.writeFileSync(path.join(controlOf(dir), 'web.json'), JSON.stringify({ at: new Date(now()).toISOString(), why: 'no event stream' }), { mode: 0o600 });
+    }
+    const env = { ...process.env, BOT_JOB_DIR: dir, BOT_CONTROL_DIR: controlOf(dir), BOT_JOB_KEY: sealKey, PATH: `${path.dirname(process.execPath)}:${process.env.PATH || ''}`, ...(canHandOver ? { BOT_VIEW_URL: view.url } : {}) };
     const control = {};
     const progress = showProgress ? createProgress({ job: primary, dir, settings: config.progress, cli, log, shots, view: view && view.url }) : null;
     const run = { primary, dir, jobFile, sealKey, control, progress, steers: [], stopJob: null, nextSteer: 0, pending: [], closed: false, taken: new Set() };
@@ -727,8 +759,9 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     controls.add(control);
     const stopTyping = startTyping(primary);
     let r;
+    if (stopPending.delete(primary.key)) run.stopJob = primary; // stopped while this run was starting: it never starts
     try {
-      r = await runClaude({ command: config.claude.command, args, cwd: dir, env, timeoutMs: config.runTimeoutSeconds * 1000, stream, prompt, onEvent: (ev) => { if (progress) progress.onEvent(ev); noteSeen(run, ev); noteWeb(dir, ev); }, control });
+      r = run.stopJob ? { code: null, ms: 0, timedOut: false, result: null, stderr: '' } : await runClaude({ command: config.claude.command, args, cwd: dir, env, timeoutMs: config.runTimeoutSeconds * 1000, stream, prompt, onEvent: (ev) => { if (progress) progress.onEvent(ev); noteSeen(run, ev); noteWeb(dir, ev); }, control });
     } finally {
       controls.delete(control);
       run.closed = true;
@@ -740,7 +773,8 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     }
     const steered = run.steers.map((s) => s.job);
     const finish = async (label) => { if (progress) { try { await progress.stop(label); } catch (e) { log(`progress: ${e.message}`); } } };
-    const interrupted = shuttingDown && !run.stopJob && !readJson(path.join(dir, 'replied.json'), []).length && readJson(path.join(dir, 'reacted.json'), {}).emoji !== '✅';
+    const ctl = controlOf(dir);
+    const interrupted = shuttingDown && !run.stopJob && !readJson(path.join(ctl, 'replied.json'), []).length && readJson(path.join(ctl, 'reacted.json'), {}).emoji !== '✅';
     if (interrupted) {
       // The runtime is stopping (a restart): the job stays queued and starts over on the next start, with its prompt
       // still open. Its claude process was ended with the runtime: one left running would answer the prompt behind
@@ -753,21 +787,22 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     if (view) liveView.close(view.token);
     if (browserMode === 'chrome') {
       try {
-        // Tabs of the runs still working are never closed by this one.
-        const others = [...browserDirs].filter(([k]) => k !== primary.key).map(([, d]) => d);
+        // Tabs of the runs still working are never closed by this one. Read when the tabs are closed (after the
+        // session ends), not before: a run that starts in between is counted.
         browserDirs.delete(primary.key);
-        const keep = new Set(others.flatMap((d) => readJson(path.join(d, 'browser-targets.json'), [])));
-        const { closed } = await browserChrome.cleanupRun({ jobDir: dir, session, keep, othersActive: others.length > 0 });
+        const others = () => [...browserDirs.values()];
+        const keep = () => new Set(others().flatMap((d) => readJson(path.join(d, 'browser-targets.json'), [])));
+        const { closed } = await browserChrome.cleanupRun({ jobDir: ctl, session, keep, othersActive: () => others().length > 0 });
         if (closed.length) log(`chrome: closed ${closed.length} tab(s) of ${primary.key}`);
         if (config.browser.chrome.keepOpen && browserChrome.ensureTab) await browserChrome.ensureTab();
       } catch (e) { log(`chrome cleanup: ${e.message}`); }
     }
     if (interrupted) { await finish('↻ Interrupted by a restart; starting over'); return; } // its tab is closed above
     // A Remote Control session the run asked for (bot-tool code): started now, its link sent to the chat.
-    const rcReq = readJson(path.join(dir, 'code-request.json'), null);
+    const rcReq = readJson(path.join(ctl, 'code-request.json'), null);
     if (rcReq && remote && jobFile.canCode) {
       try {
-        const tainted = fs.existsSync(path.join(dir, 'web.json'));
+        const tainted = fs.existsSync(path.join(ctl, 'web.json'));
         const rr = tainted ? { ok: false, why: 'this job read web pages or mail, so it cannot open a coding session; ask again in a new message' } : await remote.start(rcReq.repo);
         const text = rr.ok
           ? `💻 ${rr.reused ? 'Your' : 'A'} Claude Code session on ${rcReq.repo} is ${rr.reused ? 'still open' : 'ready'}: ${rr.url}\nIt opens in the Claude app. It runs on this Mac with its usual permission prompts and closes after ${config.remoteControl.maxHours} hours.`
@@ -780,12 +815,13 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     }
     fs.writeFileSync(path.join(dir, 'claude-result.json'), JSON.stringify({ code: r.code, timedOut: r.timedOut, result: r.result, stderr: r.stderr.slice(-4000) }, null, 2), { mode: 0o600 });
 
-    const replies = readJson(path.join(dir, 'replied.json'), []);
-    const reacted = readJson(path.join(dir, 'reacted.json'), {}).emoji === '✅';
-    const handoff = readJson(path.join(dir, 'handoff.json'), null);
+    const replies = readJson(path.join(ctl, 'replied.json'), []);
+    const reacted = readJson(path.join(ctl, 'reacted.json'), {}).emoji === '✅';
+    const handoff = readJson(path.join(ctl, 'handoff.json'), null);
     const status = primary.kind === 'routine' ? null : requestStatus(primary.requestFile);
     const base = { key: primary.key, tier, why, ms: r.ms, code: r.code, timedOut: r.timedOut, cost: r.result && r.result.total_cost_usd, ...(steered.length ? { steers: steered.length } : {}) };
 
+    if (!run.stopJob && stopPending.delete(primary.key)) run.stopJob = primary; // stopped while this run was ending
     if (run.stopJob) {
       await finish('⏹ Stopped');
       if (WAITING.has(status)) await replyFixed(primary, config.stoppedText, dir);
@@ -826,7 +862,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       }
       for (const j of [primary, ...siblings, ...absorbed]) queue.remove(j.key);
       if (hooks.afterRun) {
-        try { await hooks.afterRun({ dir, primary, request }); } catch (e) { log(`after run: ${e.stack || e.message}`); }
+        try { await hooks.afterRun({ dir, control: ctl, primary, request }); } catch (e) { log(`after run: ${e.stack || e.message}`); }
       }
       memory.logJob(paths.memory, primary.chat, {
         at: now(), from: request.from, prompt: [...siblings.map((s) => readRequest(s.requestFile).promptText), request.promptText, ...absorbed.map((s) => readRequest(s.requestFile).promptText)].join('\n'),

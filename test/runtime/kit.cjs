@@ -86,6 +86,8 @@ function createRuntimeKit({ runtime = {}, connectorConfig = BOT_CONFIG, script =
     connectorCalls: () => lines(logs.connector),
     toolResults: () => lines(logs.tool),
     runs: () => lines(runtimePaths(root).runs),
+    /** A job's state folder (runtime-data/control/<job>), where bot-tool and the proxy keep its state. */
+    control: (jobDir) => path.join(runtimePaths(root).data, 'control', path.basename(jobDir)),
     queued: () => (fs.existsSync(runtimePaths(root).queue) ? fs.readdirSync(runtimePaths(root).queue).filter((f) => f.endsWith('.json')) : []),
     cleanup() { fs.rmSync(root, { recursive: true, force: true }); },
   };

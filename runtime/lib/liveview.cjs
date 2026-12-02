@@ -173,7 +173,7 @@ const PAGE = (nonce, everyMs, who = 'the bot') => `<!doctype html><html><head><m
 button{font-size:15px;padding:8px 10px;border-radius:8px;border:1px solid #555;background:#2a2a2a;color:#eee}#done{width:100%;padding:12px;font-size:17px;font-weight:600;background:#1f7a3a;border-color:#2c9a4c;color:#fff}
 img.ctl{touch-action:pinch-zoom;outline:3px solid #2c9a4c;outline-offset:-3px}</style></head>
 <body><div id="s">Connecting…</div>
-<div id="c"><p id="r"></p><p style="margin:0 0 6px;color:#aaa">Tap or drag on the picture to click and slide; pinch with two fingers to zoom. Use the box to type.</p>
+<div id="c"><p id="r"></p><p style="margin:0 0 6px;color:#f5c26b">Only for a CAPTCHA or an "are you human" check. Never type a password, a code or a card number here.</p><p style="margin:0 0 6px;color:#aaa">Tap or drag on the picture to click and slide; pinch with two fingers to zoom. Use the box to type.</p>
 <div id="row"><input id="t" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type here, then Send"><button id="send">Send</button></div>
 <div id="row2" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px"><button data-k="Enter">Enter</button><button data-k="Tab">Tab</button><button data-k="Backspace">⌫</button><button data-w="-0.6">Scroll ▲</button><button data-w="0.6">Scroll ▼</button></div>
 <button id="done">Done: hand back to ${esc(who)}</button></div>

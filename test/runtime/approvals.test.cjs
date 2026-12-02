@@ -137,7 +137,7 @@ test('auto: a send that fails is reported to the model as not sent; one message 
   assert.match(first.stderr, /could not be sent: send: failed \(fake\)\. Nothing went out/);
   assert.equal(second.code, 1);
   assert.match(second.stderr, /one message to another chat per job/);
-  const sent = JSON.parse(fs.readFileSync(path.join(kit.claudeCalls()[0].jobDir, 'sent.json'), 'utf8'));
+  const sent = JSON.parse(fs.readFileSync(path.join(kit.control(kit.claudeCalls()[0].jobDir), 'sent.json'), 'utf8'));
   assert.equal(sent.status, 'failed');
 }));
 
@@ -248,7 +248,7 @@ test('handover: the live link goes to the principal; tapping Done hands the tab 
     assert.equal(h.reason, 'Solve the "I am not a robot" check');
     const notify = j.calls().find((c) => c.cmd === 'notify');
     assert.equal(notify.args.jid, MIKE);
-    assert.equal(notify.args.text, `🖐 I need you for a moment: Solve the "I am not a robot" check\n\nOpen this, do it on the page, then tap Done:\n${VIEW}`);
+    assert.equal(notify.args.text, `🖐 I need you for a moment, for a CAPTCHA (an "are you human" check): Solve the "I am not a robot" check\n\nOnly tick the box or solve the puzzle. Never type a password, a code or a card number there.\n\nOpen this, do it on the page, then tap Done:\n${VIEW}`);
     fs.writeFileSync(path.join(j.dir, 'handover.json'), JSON.stringify({ ...h, state: 'done' })); // as the live view does on Done
     await new Promise((r) => child.on('close', r));
     const out = JSON.parse(stdout);
@@ -325,8 +325,8 @@ test('auto: a job handed on (or retried) after reading the web still waits for t
   await run();
   const dirs = kit.claudeCalls().map((c) => c.jobDir);
   assert.equal(dirs.length, 2, 'two hops');
-  assert.ok(fs.existsSync(path.join(dirs[0], 'web.json')));
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dirs[1], 'web.json'), 'utf8')).from, path.basename(dirs[0]));
+  assert.ok(fs.existsSync(path.join(kit.control(dirs[0]), 'web.json')));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(kit.control(dirs[1]), 'web.json'), 'utf8')).from, path.basename(dirs[0]));
   assert.equal(calls(kit, 'send').length, 0, 'not auto-sent');
   assert.match(JSON.parse(proposeResult(kit).stdout).note, /read web pages/);
 }));

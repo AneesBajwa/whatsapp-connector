@@ -192,6 +192,9 @@ function createChrome({ port, userDataDir, launch = null, browserCommand = ['age
    */
   async function cleanupRun({ jobDir, session, keep = new Set(), othersActive = false }) {
     await closeSession(session);
+    // Functions are read now, after the session has ended: a run that started meanwhile counts.
+    if (typeof keep === 'function') keep = keep();
+    if (typeof othersActive === 'function') othersActive = othersActive();
     const mine = new Set(readJson(path.join(jobDir, 'browser-targets.json'), []));
     // agent-browser's first attach to a Chrome with no ordinary tab also opens
     // an about:blank of its own (probed, 0.38.2): one that appeared during the

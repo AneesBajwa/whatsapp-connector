@@ -237,9 +237,9 @@ function createProactive({ root, config, connectorConfig, now = Date.now, log = 
   }
 
   /** After a run that ended well: its proposal and routine changes. */
-  function afterRun({ dir, primary, request }) {
+  function afterRun({ dir, control, primary, request }) {
     return locked(async () => {
-      const proposal = readJson(path.join(dir, 'proposal.json'), null);
+      const proposal = readJson(path.join(control || dir, 'proposal.json'), null);
       if (proposal) {
         const loops = loadLoops();
         const action = createAction(loops, { dir, request, chat: primary.chat, proposal });
@@ -250,7 +250,7 @@ function createProactive({ root, config, connectorConfig, now = Date.now, log = 
           log(`approval ${action.id}: ${action.status}`);
         }
       }
-      const ops = readJson(path.join(dir, 'routine-ops.json'), []);
+      const ops = readJson(path.join(control || dir, 'routine-ops.json'), []);
       if (ops.length) {
         const routines = loadRoutines();
         for (const op of ops) {
@@ -272,8 +272,17 @@ function createProactive({ root, config, connectorConfig, now = Date.now, log = 
       const loops = loadLoops();
       const to = job.kind === 'routine' ? job.notifyTo : (principalOf(connectorConfig, request, job.chat) || principals[0]).number;
       const from = job.kind === 'routine' ? `your routine (${job.principalName})` : senderName(request);
-      loops.unfinished.push({ at: now(), chat: job.chat, from, prompt: oneLine(request && request.promptText, 300), to });
+      loops.unfinished.push({ at: now(), key: job.key, chat: job.chat, from, prompt: oneLine(request && request.promptText, 300), to });
       saveLoops(loops);
+    }).catch((e) => log(`unfinished: ${e.message}`));
+  }
+
+  /** The principal tapped "Try again": the later "I couldn't finish" note for that request is not needed. */
+  function dropUnfinished(key) {
+    return locked(() => {
+      const loops = loadLoops();
+      const keep = loops.unfinished.filter((u) => u.key !== key);
+      if (keep.length !== loops.unfinished.length) { loops.unfinished = keep; saveLoops(loops); }
     }).catch((e) => log(`unfinished: ${e.message}`));
   }
 
@@ -410,7 +419,7 @@ function createProactive({ root, config, connectorConfig, now = Date.now, log = 
     return locked(runTimers).catch((e) => log(`timers: ${e.stack || e.message}`)).finally(() => { busy = false; });
   }
 
-  return { tick, ownerNote, hooks: { intercept, prepare, afterRun, onUnfinished, awaitsChoice }, typedChoice, describe };
+  return { tick, ownerNote, hooks: { intercept, prepare, afterRun, onUnfinished, dropUnfinished, awaitsChoice }, typedChoice, describe };
 }
 
 module.exports = { createProactive, typedChoice, principalOf, OPTIONS };

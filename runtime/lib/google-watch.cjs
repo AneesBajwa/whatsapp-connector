@@ -5,13 +5,15 @@
  * refresh token. When Google refuses it (expired, revoked: an app left in
  * "Testing" loses it after 7 days), the principal hears once, with the command
  * that renews it; once more when it works again. A network failure is not a
- * refusal: logged only. No token or mail content is ever logged or sent.
+ * refusal, nor is a server error (5xx, 429): logged only. No token or mail content is ever logged or sent.
  */
 
 const path = require('path');
 const { createAuth } = require('../bin/google-mcp.cjs');
 
-const TRANSIENT = /could not reach|timed out|network error/i;
+// Only these mean the sign-in is gone: Google answered 400/401 (invalid_grant: expired or revoked), or there is
+// no client or token file. Anything else (no network, a 5xx, 429) is Google or the network, not the sign-in.
+const REFUSED = /refused the token request \((400|401)\)|invalid_grant|Google is not set up/i;
 
 /**
  * @param {object} o
@@ -41,7 +43,7 @@ function createGoogleWatch({ root, clientFile, tokenFile, note, log = () => {}, 
       return 'ok';
     } catch (e) {
       const why = String((e && e.message) || e).slice(0, 200);
-      if (TRANSIENT.test(why)) { log(`google: check skipped (${why})`); return 'transient'; }
+      if (!REFUSED.test(why)) { log(`google: check skipped (${why})`); return 'transient'; }
       if (!failing) {
         failing = true;
         log(`google: sign-in refused (${why})`);

@@ -71,10 +71,10 @@ function autoBlock(job, dir, args, cli, draft = '') {
     const r = cli(['read', '--jid', args.to, '--cached', '--days', '3650', '--limit', '1']);
     if (r.code !== 0 || !r.json || !Array.isArray(r.json.messages) || !r.json.messages.length) return 'the owner has no messages with that chat yet';
   }
-  if (fs.existsSync(path.join(dir, 'web.json'))) {
+  if (fs.existsSync(st(dir, 'web.json'))) {
     const c = contentCheck(job, args, draft);
     if (!c.ok) return `this job read web pages and the message check did not clear it (${c.why})`;
-    fs.writeFileSync(path.join(dir, 'check.json'), JSON.stringify({ at: new Date().toISOString(), verdict: 'SEND' }), { mode: 0o600 });
+    fs.writeFileSync(st(dir, 'check.json'), JSON.stringify({ at: new Date().toISOString(), verdict: 'SEND' }), { mode: 0o600 });
   }
   return null;
 }
@@ -151,7 +151,7 @@ function waitForVote({ dir, chat, cli, pollId, waitMs, now = Date.now }) {
 
 /** Wait until the principal taps Done on the live view (handover.json state "done"), writes instead, or the wait ends. */
 function waitForHandover({ dir, waitMs, now = Date.now }) {
-  const file = path.join(dir, 'handover.json');
+  const file = st(dir, 'handover.json');
   const steersAt = (JSON.parse(fs.readFileSync(path.join(dir, 'job.json'), 'utf8')).steers || []).length;
   const until = now() + waitMs;
   for (;;) {
@@ -185,9 +185,20 @@ function parseArgs(argv) {
   return out;
 }
 
+/**
+ * The job's state files (replies, proposal, routine changes, hand-over, ...) live in
+ * BOT_CONTROL_DIR, a folder the runtime keeps outside the job folder: the model's own
+ * file tools reach only the job folder, so it can change them only through this tool.
+ */
+let CONTROL = null;
+/** Links and bare domains out of model-written text shown to the principal (they would be tappable in WhatsApp). */
+const stripLinks = (s) => String(s).replace(/\b(?:https?:\/\/|www\.)\S+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:\/\S*)?/gi, '[link removed]');
+const st = (dir, name) => path.join(CONTROL || dir, name);
+
 function loadJob(env = process.env) {
   const dir = env.BOT_JOB_DIR;
   if (!dir || !fs.existsSync(path.join(dir, 'job.json'))) throw new Error('bot-tool: no job (BOT_JOB_DIR is not set by the runtime)');
+  CONTROL = env.BOT_CONTROL_DIR && fs.existsSync(env.BOT_CONTROL_DIR) ? env.BOT_CONTROL_DIR : null;
   return { dir, job: readJob(dir, env.BOT_JOB_KEY) };
 }
 
@@ -233,7 +244,7 @@ function runCommand(argv, env) {
     if (!fs.existsSync(file) || !fs.readFileSync(file, 'utf8').trim()) return fail('bot-tool reply: the answer file is missing or empty');
     const r = cli(['notify', '--jid', job.notifyTo, '--text-file', file]);
     log({ cmd, routine: true, file: path.basename(file), code: r.code });
-    if (r.code === 0) appendJson(path.join(dir, 'replied.json'), { at: new Date().toISOString(), id: r.json && r.json.id, text: r.json && r.json.text });
+    if (r.code === 0) appendJson(st(dir, 'replied.json'), { at: new Date().toISOString(), id: r.json && r.json.id, text: r.json && r.json.text });
     return pass(r);
   }
   if (cmd === 'reply') {
@@ -247,7 +258,7 @@ function runCommand(argv, env) {
     if (args['keep-open']) a.push('--keep-open');
     const r = cli(a);
     log({ cmd, file: path.basename(file), code: r.code });
-    if (r.code === 0) appendJson(path.join(dir, 'replied.json'), { at: new Date().toISOString(), id: r.json && r.json.id, text: r.json && r.json.text, keepOpen: !!args['keep-open'], ...(target !== job.promptId ? { to: target } : {}) });
+    if (r.code === 0) appendJson(st(dir, 'replied.json'), { at: new Date().toISOString(), id: r.json && r.json.id, text: r.json && r.json.text, keepOpen: !!args['keep-open'], ...(target !== job.promptId ? { to: target } : {}) });
     return pass(r);
   }
   if (cmd === 'react') {
@@ -255,7 +266,7 @@ function runCommand(argv, env) {
     if (!EMOJIS.has(args.emoji)) return fail(`bot-tool react: --emoji must be one of ${[...EMOJIS].join(' ')}`);
     const r = cli(['react', '--jid', job.chat, '--id', job.promptId, '--emoji', args.emoji]);
     log({ cmd, emoji: args.emoji, code: r.code });
-    if (r.code === 0) fs.writeFileSync(path.join(dir, 'reacted.json'), JSON.stringify({ emoji: args.emoji }), { mode: 0o600 });
+    if (r.code === 0) fs.writeFileSync(st(dir, 'reacted.json'), JSON.stringify({ emoji: args.emoji }), { mode: 0o600 });
     return pass(r);
   }
   if (cmd === 'download') {
@@ -289,22 +300,22 @@ function runCommand(argv, env) {
     if (draft.length > 3000) return fail('bot-tool propose: the draft is over 3000 characters');
     const summary = typeof args.summary === 'string' ? args.summary.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
     if (!summary) return fail('bot-tool propose: needs --summary "<one line: what this is>"');
-    if (fs.existsSync(path.join(dir, 'proposal.json'))) return fail('bot-tool propose: one proposal per job');
-    if (fs.existsSync(path.join(dir, 'sent.json'))) return fail('bot-tool propose: one message to another chat per job');
+    if (fs.existsSync(st(dir, 'proposal.json'))) return fail('bot-tool propose: one proposal per job');
+    if (fs.existsSync(st(dir, 'sent.json'))) return fail('bot-tool propose: one message to another chat per job');
     const toName = typeof args['to-name'] === 'string' ? args['to-name'].replace(/\s+/g, ' ').trim().slice(0, 60) : null;
     const why = autoBlock(job, dir, args, cli, draft);
     if (!why) {
       // Exactly the checked text: a copy, so a later edit of the draft file changes nothing.
       const copy = path.join(dir, `sent-${Date.now()}.txt`);
       fs.writeFileSync(copy, draft, { mode: 0o600 });
-      fs.writeFileSync(path.join(dir, 'sent.json'), JSON.stringify({ to: args.to, toName, summary, status: 'sending' }), { mode: 0o600 });
+      fs.writeFileSync(st(dir, 'sent.json'), JSON.stringify({ to: args.to, toName, summary, status: 'sending' }), { mode: 0o600 });
       const r = cli(['send', '--jid', args.to, '--text-file', copy]);
       log({ cmd, to: args.to, auto: true, code: r.code });
-      fs.writeFileSync(path.join(dir, 'sent.json'), JSON.stringify({ to: args.to, toName, summary, status: r.code === 0 ? 'sent' : 'failed', id: r.json && r.json.id }), { mode: 0o600 });
+      fs.writeFileSync(st(dir, 'sent.json'), JSON.stringify({ to: args.to, toName, summary, status: r.code === 0 ? 'sent' : 'failed', id: r.json && r.json.id }), { mode: 0o600 });
       if (r.code !== 0) return fail(`bot-tool propose: the message to ${toName || args.to} could not be sent: ${(r.stderr || 'the send failed').trim().slice(0, 300)}. Nothing went out; tell the sender.`);
       return { exit: 0, out: { sent: true, to: args.to, id: r.json && r.json.id, note: `Sent to ${toName || args.to} just now (auto-approved: the principal asked for it). Tell the sender it went out.` } };
     }
-    fs.writeFileSync(path.join(dir, 'proposal.json'), JSON.stringify({ to: args.to, toName, summary, draft }), { mode: 0o600 });
+    fs.writeFileSync(st(dir, 'proposal.json'), JSON.stringify({ to: args.to, toName, summary, draft }), { mode: 0o600 });
     log({ cmd, to: args.to });
     return { exit: 0, out: { proposed: true, note: `Not sent: it needs the principal's OK (${why}). After this run they get the draft with a poll; nothing is sent until they vote. Tell the sender it is waiting for approval; do not promise to report back (you will not hear the outcome).` } };
   }
@@ -312,15 +323,15 @@ function runCommand(argv, env) {
     if (!job.canCode) return fail('bot-tool code: not available here (only in a principal\'s own chat, with Remote Control set up)');
     const repos = job.repos || [];
     if (typeof args.repo !== 'string' || !repos.includes(args.repo)) return fail(`bot-tool code: --repo must be one of: ${repos.join(', ') || '(none listed)'}`);
-    if (fs.existsSync(path.join(dir, 'web.json'))) return fail('bot-tool code: this job read web pages or mail, so it cannot open a coding session. Tell the sender to ask again in a new message.');
-    if (fs.existsSync(path.join(dir, 'code-request.json'))) return fail('bot-tool code: one session per job');
-    fs.writeFileSync(path.join(dir, 'code-request.json'), JSON.stringify({ repo: args.repo }), { mode: 0o600 });
+    if (fs.existsSync(st(dir, 'web.json'))) return fail('bot-tool code: this job read web pages or mail, so it cannot open a coding session. Tell the sender to ask again in a new message.');
+    if (fs.existsSync(st(dir, 'code-request.json'))) return fail('bot-tool code: one session per job');
+    fs.writeFileSync(st(dir, 'code-request.json'), JSON.stringify({ repo: args.repo }), { mode: 0o600 });
     log({ cmd, repo: args.repo });
     return { exit: 0, out: { requested: true, note: `A Claude Code session on ${args.repo} opens when you finish, and its link is sent to this chat. Tell the sender that, briefly.` } };
   }
   if (cmd === 'ask') {
     if (!job.canAsk) return fail('bot-tool ask: only in a principal\'s own chat; ask in your reply instead and stop');
-    const asks = fs.existsSync(path.join(dir, 'asks.json')) ? JSON.parse(fs.readFileSync(path.join(dir, 'asks.json'), 'utf8')) : [];
+    const asks = fs.existsSync(st(dir, 'asks.json')) ? JSON.parse(fs.readFileSync(st(dir, 'asks.json'), 'utf8')) : [];
     const waitMs = Math.min(Math.max((parseInt(args.wait, 10) || ASK_WAIT_MS / 1000) * 1000, 1000), ASK_WAIT_MS);
     if (typeof args['poll-id'] === 'string') {
       const a = asks.find((x) => x.pollId === args['poll-id']);
@@ -344,14 +355,14 @@ function runCommand(argv, env) {
     // The tally is read where the poll went (notify resolves the principal's chat; it may be keyed differently).
     const chat = r.json.jid || job.chat;
     asks.push({ pollId: r.json.id, jid: chat, question, options, at: new Date().toISOString() });
-    fs.writeFileSync(path.join(dir, 'asks.json'), JSON.stringify(asks, null, 2), { mode: 0o600 });
+    fs.writeFileSync(st(dir, 'asks.json'), JSON.stringify(asks, null, 2), { mode: 0o600 });
     return { exit: 0, out: waitForVote({ dir, chat, cli, pollId: r.json.id, waitMs }) };
   }
   if (cmd === 'handover') {
     if (!job.canAsk) return fail('bot-tool handover: only in a principal\'s own chat; say in your reply what they need to do, and stop');
     const view = env.BOT_VIEW_URL;
     if (!view || !/^https?:\/\/\S+\/v\/[0-9a-f]{32}$/.test(view)) return fail('bot-tool handover: there is no live view in this run. Say in your reply what the principal needs to do on the page, and stop.');
-    const file = path.join(dir, 'handover.json');
+    const file = st(dir, 'handover.json');
     let h = null;
     try { h = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none */ }
     const waitMs = Math.min(Math.max((parseInt(args.wait, 10) || ASK_WAIT_MS / 1000) * 1000, 1000), ASK_WAIT_MS);
@@ -366,13 +377,14 @@ function runCommand(argv, env) {
       log({ cmd, op: 'wait' });
       return { exit: 0, out: waitForHandover({ dir, waitMs }) };
     }
-    const reason = typeof args.reason === 'string' ? args.reason.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+    // The reason is the model's words (and so maybe a page's): no links, and always framed as a CAPTCHA, never a login.
+    const reason = typeof args.reason === 'string' ? stripLinks(args.reason).replace(/\s+/g, ' ').trim().slice(0, 200) : '';
     if (!reason) return fail('bot-tool handover: needs --reason "<what they need to do, in one line>"');
     if (h && h.state === 'open') return fail('bot-tool handover: one is already open; use handover --wait');
     const count = (h && h.count) || 0;
     if (count >= 3) return fail('bot-tool handover: at most 3 per job. Say in your reply what is left for the principal to do, and stop.');
     fs.writeFileSync(file, JSON.stringify({ state: 'open', reason, at: new Date().toISOString(), count: count + 1 }), { mode: 0o600 });
-    const text = `🖐 I need you for a moment: ${reason}\n\nOpen this, do it on the page, then tap Done:\n${view}`;
+    const text = `🖐 I need you for a moment, for a CAPTCHA (an "are you human" check): ${reason}\n\nOnly tick the box or solve the puzzle. Never type a password, a code or a card number there.\n\nOpen this, do it on the page, then tap Done:\n${view}`;
     const r = cli(['notify', '--jid', job.chat, '--text', text]);
     log({ cmd, code: r.code });
     if (r.code !== 0) {
@@ -385,7 +397,7 @@ function runCommand(argv, env) {
     const sub = args._[1];
     if (!job.principal) return fail('bot-tool routine: only in a principal\'s own 1:1 chat');
     const owner = job.principal.number;
-    const opsFile = path.join(dir, 'routine-ops.json');
+    const opsFile = st(dir, 'routine-ops.json');
     const ops = fs.existsSync(opsFile) ? JSON.parse(fs.readFileSync(opsFile, 'utf8')) : [];
     const existing = () => {
       const file = runtimePaths(job.root).routines;
@@ -395,6 +407,8 @@ function runCommand(argv, env) {
     if (sub === 'list') {
       return { exit: 0, out: { routines: existing().map((r) => ({ id: r.id, when: describe(r.schedule), next: new Date(r.nextDue).toString(), text: r.text, model: r.tier || 'chosen per run', asIs: !!r.asIs })), pendingThisRun: ops } };
     }
+    // A routine runs on its own, later, with the same tools: none is set up from a job that has read outside text.
+    if (sub === 'add' && fs.existsSync(st(dir, 'web.json'))) return fail('bot-tool routine add: this job read web pages or mail, so it cannot set up a routine. Tell the principal to ask for it again in a new message.');
     if (sub === 'remove') {
       if (typeof args.id !== 'string' || !existing().some((r) => r.id === args.id)) return fail('bot-tool routine remove: no routine with that --id for this person (see routine list)');
       ops.push({ op: 'remove', id: args.id, owner });
@@ -427,9 +441,9 @@ function runCommand(argv, env) {
     const cur = TIERS.indexOf(job.tier);
     if (!TIERS.includes(tier) || TIERS.indexOf(tier) <= cur) return fail(`bot-tool handoff: --tier must be a stronger model than ${job.tier} (${TIERS.slice(cur + 1).join(' or ') || 'none'})`);
     if ((job.hops || 0) >= (job.maxHandoffs || 0)) return fail('bot-tool handoff: this job has already been handed off as far as it can go; answer it yourself');
-    if (fs.existsSync(path.join(dir, 'replied.json'))) return fail('bot-tool handoff: you already replied; finish the job yourself');
+    if (fs.existsSync(st(dir, 'replied.json'))) return fail('bot-tool handoff: you already replied; finish the job yourself');
     const why = typeof args.why === 'string' ? args.why.slice(0, 500) : '';
-    fs.writeFileSync(path.join(dir, 'handoff.json'), JSON.stringify({ tier, why }), { mode: 0o600 });
+    fs.writeFileSync(st(dir, 'handoff.json'), JSON.stringify({ tier, why }), { mode: 0o600 });
     log({ cmd, tier });
     return { exit: 0, out: { handedOff: true, tier, note: 'Stop now: the stronger model takes over and answers.' } };
   }

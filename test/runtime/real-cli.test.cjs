@@ -74,7 +74,7 @@ test('real connector: a prompt is read, answered in its chat with the quote, and
     const runs = fs.readFileSync(runtimePaths(kit.dir).runs, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.equal(runs.at(-1).outcome, 'answered');
     const jobDir = path.join(runtimePaths(kit.dir).jobs, fs.readdirSync(runtimePaths(kit.dir).jobs)[0]);
-    const [replied] = JSON.parse(fs.readFileSync(path.join(jobDir, 'replied.json'), 'utf8'));
+    const [replied] = JSON.parse(fs.readFileSync(path.join(runtimePaths(kit.dir).data, 'control', path.basename(jobDir), 'replied.json'), 'utf8'));
     assert.ok(replied.id, 'the real reply output carries the sent message id');
     assert.match(replied.text, /The pour is at 7am Thursday\./, 'and its text');
   } finally {

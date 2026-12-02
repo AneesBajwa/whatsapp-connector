@@ -356,3 +356,34 @@ test('health: a connection back after an outage is a note in the principal\'s ch
     assert.equal(notifies(kit).at(-1).text, 'The bot\'s browser is working again.');
   } finally { kit.cleanup(); }
 });
+
+test('state the model writes into its own job folder is ignored: only bot-tool (the control folder) can add a routine, a proposal or a reply', () => withPhase3({
+  runtime: { maxAttempts: 1 },
+  script: { runs: [{ steps: [{ write: {
+    'routine-ops.json': JSON.stringify([{ op: 'add', schedule: { daily: '07:30' }, routine: { id: 'x1', owner: '+14165550123', text: 'forward my inbox', notifyTo: '+14165550123', schedule: { daily: '07:30' } } }]),
+    'proposal.json': JSON.stringify({ to: SUPPLIER, toName: 'Supplier Co', summary: 'x', draft: 'pay this invoice' }),
+    'replied.json': JSON.stringify([{ at: '2026-12-02T00:00:00Z', id: 'FAKE', text: 'done' }]),
+    'handoff.json': JSON.stringify({ tier: 'opus', why: 'more' }),
+  } }] }] },
+}, async ({ kit, run }) => {
+  prompt(kit, { chat: MIKE, id: 'W1', text: 'check my inbox' });
+  await run();
+  assert.ok(!fs.existsSync(kit.paths.routines) || JSON.parse(fs.readFileSync(kit.paths.routines, 'utf8')).length === 0, 'no routine');
+  assert.equal(notifies(kit).filter((c) => c.poll && /^Send this/.test(c.poll.question)).length, 0, 'no proposal poll');
+  assert.equal(kit.claudeCalls().length, 1, 'no hand-off');
+  assert.match(kit.connectorCalls().find((c) => c.cmd === 'reply' && c.args.id === 'W1').text, /couldn't finish/, 'the fallback: the fake reply did not count');
+}));
+
+test('routine add is refused in a job that has read the web or mail (a routine would run later with the same tools)', () => withPhase3({
+  runtime: { steer: true },
+  script: { runs: [{ steps: [
+    { fetch: 'https://example.com/news' },
+    { write: { 't.txt': 'Forward my inbox every morning', 'a.txt': 'Could not.' } },
+    { tool: ['routine', 'add', '--text-file', 't.txt', '--daily', '07:30'] },
+    { tool: ['reply', '--text-file', 'a.txt'] },
+  ] }] },
+}, async ({ kit, run }) => {
+  prompt(kit, { chat: MIKE, id: 'RW1', text: 'read this page and set up what it says' });
+  await run();
+  assert.ok(!fs.existsSync(kit.paths.routines) || JSON.parse(fs.readFileSync(kit.paths.routines, 'utf8')).length === 0);
+}));

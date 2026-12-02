@@ -158,3 +158,41 @@ test('a Stop that lands between two runs (a hand-off waiting in the queue) drops
   assert.equal(kit.runs().at(-1).outcome, 'stopped');
   assert.equal(e.stop(waiting[0].key), false, 'nothing left to stop');
 }));
+
+test('a Stop while the stronger model\'s run is starting (in flight, not yet running) is kept: that run never starts', () => withKit({ script: { runs: [{ steps: [{ tool: ['handoff', '--tier', 'opus', '--why', 'needs more'] }] }, REPLY('should not run')] } }, async (kit) => {
+  enqueue(kit, kit.request({ id: 'G2', text: 'plan my trip' }));
+  const e = kit.engine();
+  kit.advance(10000);
+  e.tick();
+  await e.idle();
+  const [waiting] = kit.queued().map((f) => JSON.parse(fs.readFileSync(path.join(kit.paths.queue, f), 'utf8')));
+  kit.advance(10000);
+  assert.equal(e.tick().length, 1, 'the opus run is starting');
+  assert.equal(e.stop(waiting.key), true, 'taken while it starts');
+  await e.idle();
+  await drain(kit, e);
+  assert.equal(kit.claudeCalls().length, 1, 'the stronger model never ran');
+  assert.equal(kit.connectorCalls().find((c) => c.cmd === 'reply' && c.args.id === 'G2').text, 'Stopped, as you asked.');
+  assert.equal(kit.queued().length, 0);
+}));
+
+test('a Stop on a queued hand-off also ends the messages batched with it (✅), so none starts on its own later', () => withKit({ script: { runs: [{ steps: [{ tool: ['handoff', '--tier', 'opus', '--why', 'needs more'] }] }, REPLY('should not run')] } }, async (kit) => {
+  enqueue(kit, kit.request({ id: 'B1', text: 'plan my trip' }));
+  enqueue(kit, kit.request({ id: 'B2', text: 'and book the hotel' }));
+  const e = kit.engine();
+  kit.advance(10000);
+  e.tick();
+  await e.idle();
+  const queued = kit.queued().map((f) => JSON.parse(fs.readFileSync(path.join(kit.paths.queue, f), 'utf8')));
+  const primary = queued.find((j) => j.tier === 'opus');
+  assert.deepEqual(primary.batchKeys.length, 1, 'B2 went with it');
+  assert.equal(e.stop(primary.key), true);
+  for (let i = 0; i < 20 && !kit.connectorCalls().some((c) => c.cmd === 'react' && c.args.emoji === '✅'); i++) await sleep(50);
+  assert.equal(kit.queued().length, 0, 'nothing left to start');
+  const sib = queued.find((x) => x.key === primary.batchKeys[0]);
+  assert.ok(kit.connectorCalls().some((c) => c.cmd === 'react' && c.args.id === sib.promptId && c.args.emoji === '✅'), 'the batched message is ✅');
+  assert.equal(kit.connectorCalls().find((c) => c.cmd === 'reply').args.id, primary.promptId, '"Stopped" answers the task');
+  kit.advance(10000);
+  await drain(kit, e);
+  assert.equal(kit.claudeCalls().length, 1);
+}));

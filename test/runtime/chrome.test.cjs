@@ -63,7 +63,7 @@ test('chrome mode: a principal\'s own chat gets the signed-in Chrome in a fresh 
   assert.ok(!allowed.includes('mcp__browser__agent_browser_tab_list'), 'tab tools hidden: the run stays on its own tab');
   assert.match(instr(c.C1), /owner's own Chrome, signed in to their accounts/);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(c.C1.jobDir, 'job.json'), 'utf8')).browser, { mode: 'chrome', session: mcp.env.AGENT_BROWSER_SESSION, port: 9399 });
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(c.C1.jobDir, 'browser-before.json'), 'utf8')), [{ id: 'OWNER', url: 'https://example.org/owner' }]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(kit.control(c.C1.jobDir), 'browser-before.json'), 'utf8')), [{ id: 'OWNER', url: 'https://example.org/owner' }]);
   assert.deepEqual(api.calls.filter((x) => x[0] === 'cleanup'), [['cleanup', mcp.env.AGENT_BROWSER_SESSION, true]], 'cleaned up after the run');
 
   for (const id of ['C2', 'C3']) {
@@ -394,7 +394,7 @@ test('chrome mode: after a run\'s cleanup the browser is left with a tab (keepOp
 test('chrome mode: browser runs in different chats go at the same time, up to browser.maxConcurrent; each cleanup spares the others\' tabs', () => withKit({ runtime: { browser: CHROME({ who: 'everyone', maxConcurrent: 2 }), maxConcurrentRuns: 3 }, script: { runs: [{ sleepMs: 400, ...REPLY }] } }, async (kit) => {
   const api = fakeChromeApi();
   const seen = [];
-  api.cleanupRun = async (a) => { seen.push({ dir: a.jobDir, keep: [...a.keep], othersActive: a.othersActive }); return { closed: [] }; };
+  api.cleanupRun = async (a) => { seen.push({ dir: a.jobDir, keep: [...(typeof a.keep === 'function' ? a.keep() : a.keep)], othersActive: typeof a.othersActive === 'function' ? a.othersActive() : a.othersActive }); return { closed: [] }; };
   const e = kit.engine({}, { chrome: api });
   enqueue(kit, kit.request({ chat: MIKE, id: 'M1', text: 'check https://example.com/a' }));
   enqueue(kit, kit.request({ chat: SARA, id: 'S1', text: 'check https://example.com/b', from: SARA_FROM }));
@@ -405,7 +405,7 @@ test('chrome mode: browser runs in different chats go at the same time, up to br
   // The first run's tabs, as the proxy records them, while both work.
   await new Promise((r) => setTimeout(r, 150));
   const dirs = fs.readdirSync(kit.paths.jobs).map((d) => path.join(kit.paths.jobs, d));
-  for (const [i, d] of dirs.entries()) fs.writeFileSync(path.join(d, 'browser-targets.json'), JSON.stringify([`TAB${i}`]));
+  for (const [i, d] of dirs.entries()) fs.writeFileSync(path.join(kit.control(d), 'browser-targets.json'), JSON.stringify([`TAB${i}`]));
   await e.idle();
   await drain(kit, e);
   assert.equal(kit.claudeCalls().length, 3);
