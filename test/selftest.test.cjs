@@ -58,6 +58,11 @@ test('self-test: a self-test message is a prompt from the self-test principal; t
   await waitUntil(() => kit.queueEmpty(), { what: 'delivery' });
   await sleep(1200);
   assert.equal(requestFiles(kit).length, 1, 'still only the self-test prompt');
+  // Long after start-up (no start-up scan left to find it): the echo of the
+  // send alone makes it a prompt (handleMessages gets a bare key).
+  const s2 = await cliAsync(kit, ['self-test', '--text', 'and the rebar delivery?']);
+  assert.equal(s2.exit, 0, s2.stderr);
+  await waitUntil(() => requestFiles(kit).length === 2, { what: 'second request from the echo', timeout: 3000 });
 }));
 
 test('self-test: the outbound lock refuses every chat but the account\'s own (send, reply elsewhere); notify to the self principal works', () => withBot({}, async (kit) => {
@@ -120,6 +125,10 @@ test('isSelfTestMessage: tagged, own, from the account, in the own chat (phone-n
   assert.equal(isSelfTestMessage(config, rt, book, m()), true);
   assert.equal(isSelfTestMessage(config, rt, book, m({ chatJid: OWN_LID })), true);
   assert.equal(isSelfTestMessage(config, rt, book, { key: { id: 'T1', remoteJid: OWN, fromMe: true } }), true);
+  // A bare key, as messages.upsert hands it to handleMessages.
+  assert.equal(isSelfTestMessage(config, rt, book, { id: 'T1', remoteJid: OWN, fromMe: true }), true);
+  assert.equal(isSelfTestMessage(config, rt, book, { id: 'T1', remoteJid: OWN_LID, fromMe: true }), true);
+  assert.equal(isSelfTestMessage(config, rt, book, { id: 'T1', remoteJid: OTHER, fromMe: true }), false);
   assert.equal(isSelfTestMessage(config, rt, book, m({ id: 'T2' })), false, 'untagged');
   assert.equal(isSelfTestMessage(config, rt, book, m({ chatJid: OTHER })), false, 'tagged id in another chat');
   assert.equal(isSelfTestMessage(config, rt, book, m({ fromMe: false })), false, 'not from the account');
