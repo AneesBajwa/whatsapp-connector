@@ -16,6 +16,7 @@
  *                                         a message to another chat: sent at once when auto-approval
  *                                         applies (autoBlock), else shown to the principal with a poll
  *   ask --question "..." [--options "Yes, go ahead|No"] | ask --poll-id <id>
+ *   code --repo <name>        (a Claude Code session on an owner-listed repo, opened after the run)
  *                                         a poll to the principal (their own 1:1 chat): waits up to
  *                                         ASK_WAIT_MS for the vote, or returns early on a new message
  *   routine add --text-file <file> (--daily HH:MM | --weekly "mon HH:MM" | --at YYYY-MM-DDTHH:MM) [--model <tier>] [--as-is]
@@ -280,6 +281,16 @@ function runCommand(argv, env) {
     log({ cmd, to: args.to });
     return { exit: 0, out: { proposed: true, note: `Not sent: it needs the principal's OK (${why}). After this run they get the draft with a poll; nothing is sent until they vote. Tell the sender it is waiting for approval; do not promise to report back (you will not hear the outcome).` } };
   }
+  if (cmd === 'code') {
+    if (!job.canCode) return fail('bot-tool code: not available here (only in a principal\'s own chat, with Remote Control set up)');
+    const repos = job.repos || [];
+    if (typeof args.repo !== 'string' || !repos.includes(args.repo)) return fail(`bot-tool code: --repo must be one of: ${repos.join(', ') || '(none listed)'}`);
+    if (fs.existsSync(path.join(dir, 'web.json'))) return fail('bot-tool code: this job read web pages or mail, so it cannot open a coding session. Tell the sender to ask again in a new message.');
+    if (fs.existsSync(path.join(dir, 'code-request.json'))) return fail('bot-tool code: one session per job');
+    fs.writeFileSync(path.join(dir, 'code-request.json'), JSON.stringify({ repo: args.repo }), { mode: 0o600 });
+    log({ cmd, repo: args.repo });
+    return { exit: 0, out: { requested: true, note: `A Claude Code session on ${args.repo} opens when you finish, and its link is sent to this chat. Tell the sender that, briefly.` } };
+  }
   if (cmd === 'ask') {
     if (!job.canAsk) return fail('bot-tool ask: only in a principal\'s own chat; ask in your reply instead and stop');
     const asks = fs.existsSync(path.join(dir, 'asks.json')) ? JSON.parse(fs.readFileSync(path.join(dir, 'asks.json'), 'utf8')) : [];
@@ -361,7 +372,7 @@ function runCommand(argv, env) {
     log({ cmd, tier });
     return { exit: 0, out: { handedOff: true, tier, note: 'Stop now: the stronger model takes over and answers.' } };
   }
-  return fail(`bot-tool: unknown command "${cmd || ''}". Commands: ask, read, reply, react, download, send-image, send-video, propose, routine, handoff`);
+  return fail(`bot-tool: unknown command "${cmd || ''}". Commands: ask, code, read, reply, react, download, send-image, send-video, propose, routine, handoff`);
 }
 
 if (require.main === module) {

@@ -62,6 +62,9 @@ const DEFAULTS = {
       'mcp__claude_ai_Google_Calendar__get_event', 'mcp__claude_ai_Google_Calendar__search_events',
     ],
   },
+  // Hand-off to a real Claude Code session (claude remote-control) on a repo the owner listed
+  // (repos: { "name": "/abs/folder" }, each trusted once by running `claude` there). Off by default.
+  remoteControl: { enabled: false, command: ['claude'], repos: {}, permissionMode: 'default', maxSessions: 2, maxHours: 4, startTimeoutSeconds: 30 },
   // Chrome mode: a view-only live link to a browser run's tab, in its status line (principal's own chat).
   // Served only on this Mac's Tailscale address; off unless Tailscale is set up.
   liveView: { enabled: false, port: 9355, intervalSeconds: 2 },
@@ -155,6 +158,17 @@ function loadRuntimeConfig(root, connector) {
   for (const t of c.connectors.tools) {
     if (typeof t !== 'string' || !/^mcp__claude_ai_[A-Za-z0-9_]+__(search|get|list|suggest)_[a-z_]+$/.test(t)) throw new Error(`runtime-config.json: connectors.tools: ${JSON.stringify(t)} is not a read-only claude.ai connector tool (search_/get_/list_/suggest_ only)`);
   }
+  const rc = c.remoteControl;
+  if (!isObj(rc) || typeof rc.enabled !== 'boolean' || !isObj(rc.repos)) throw new Error('runtime-config.json: "remoteControl" needs enabled (true/false) and repos ({ name: folder })');
+  argv(rc.command, 'remoteControl.command');
+  for (const [n, d] of Object.entries(rc.repos)) {
+    if (!/^[a-z0-9][a-z0-9._-]{0,40}$/i.test(n) || typeof d !== 'string' || !path.isAbsolute(d)) throw new Error(`runtime-config.json: remoteControl.repos: "${n}" needs a short name and an absolute folder`);
+  }
+  // Never bypassPermissions (or dontAsk): the session keeps Claude Code's own permission prompts.
+  if (!['default', 'acceptEdits', 'plan', 'auto'].includes(rc.permissionMode)) throw new Error('runtime-config.json: "remoteControl.permissionMode" must be default, acceptEdits, plan or auto');
+  posInt(rc.maxSessions, 'remoteControl.maxSessions');
+  posInt(rc.maxHours, 'remoteControl.maxHours');
+  posInt(rc.startTimeoutSeconds, 'remoteControl.startTimeoutSeconds');
   if (!isObj(c.liveView) || typeof c.liveView.enabled !== 'boolean') throw new Error('runtime-config.json: "liveView.enabled" must be true or false');
   posInt(c.liveView.port, 'liveView.port');
   posInt(c.liveView.intervalSeconds, 'liveView.intervalSeconds');

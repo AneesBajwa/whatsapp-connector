@@ -61,7 +61,13 @@ async function main() {
     const r = await liveView.start();
     log(r.ok ? `live view: ${r.url} (tailnet only)` : `live view off: ${r.why}`);
   }
-  const engine = createEngine({ root, config, connectorConfig, log, hooks: extras.hooks, chrome, liveView });
+  let remote = null;
+  if (config.remoteControl.enabled) {
+    const { createRemote } = require('../lib/remote.cjs');
+    remote = createRemote({ settings: config.remoteControl, log });
+    log(`remote control: repos ${Object.keys(config.remoteControl.repos).join(', ') || '(none listed)'}`);
+  }
+  const engine = createEngine({ root, config, connectorConfig, log, hooks: extras.hooks, chrome, liveView, remote });
   let keepTimer = null;
   if (chrome) {
     chrome.sweepSessions().then((s) => { if (s.length) log(`chrome: ended ${s.length} leftover session(s)`); }).catch((e) => log(`chrome sweep: ${e.message}`));
@@ -113,6 +119,7 @@ async function main() {
     if (stopping) return;
     try { engine.tick(); } catch (e) { log(`tick failed: ${e.message}`); }
     try { extras.tick(); } catch (e) { log(`timers failed: ${e.message}`); }
+    if (remote) remote.sweep();
   };
   const timer = setInterval(tick, TICK_MS);
   let watcher = null;
@@ -126,6 +133,7 @@ async function main() {
     clearInterval(timer);
     if (keepTimer) clearInterval(keepTimer);
     if (liveView) liveView.stop();
+    if (remote) remote.stopAll();
     if (watcher) watcher.close();
     const grace = setTimeout(() => process.exit(0), 60000);
     await engine.idle();

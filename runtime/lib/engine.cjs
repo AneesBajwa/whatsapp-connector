@@ -52,7 +52,7 @@ function readJson(file, fallback) {
 
 function stamp(ms) { return new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z'); }
 
-function createEngine({ root, config, connectorConfig, now = Date.now, log = () => {}, hooks = {}, chrome = null, liveView = null }) {
+function createEngine({ root, config, connectorConfig, now = Date.now, log = () => {}, hooks = {}, chrome = null, liveView = null, remote = null }) {
   const paths = runtimePaths(root);
   const chromeMode = config.browser.enabled && config.browser.mode === 'chrome';
   // The bot's real Chrome (runtime/lib/chrome.cjs); tests inject a fake.
@@ -503,6 +503,9 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     };
     // bot-tool ask: a poll in the chat the principal is in right now.
     jobFile.canAsk = principalDm && isPrompt;
+    // Remote Control: a principal's own prompt, not a forward; the repos are the owner's list (names only).
+    jobFile.canCode = !!(remote && config.remoteControl.enabled && principalDm && isPrompt && !request.forwarded);
+    if (jobFile.canCode) jobFile.repos = Object.keys(config.remoteControl.repos);
     fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(jobFile, null, 2), { mode: 0o600 });
     const instructionsFile = path.join(dir, 'instructions.md');
     let noBrowserWhy = null;
@@ -546,7 +549,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     fs.writeFileSync(instructionsFile, renderInstructions({
       assistant: connectorConfig.assistantName, tier, siblings: siblingNames, transcripts, unheard,
       canHandOff: (primary.hops || 0) < config.maxHandoffs, memoryDir, notes: extra.notes,
-      routine: primary.kind === 'routine', principal: !!extra.principal, browser: browserMode, noBrowserWhy, canAsk: jobFile.canAsk,
+      routine: primary.kind === 'routine', principal: !!extra.principal, browser: browserMode, noBrowserWhy, canAsk: jobFile.canAsk, repos: jobFile.canCode ? jobFile.repos : null,
     }) + liveNote + connectorNote, { mode: 0o600 });
     const prompt = 'A new WhatsApp request is in request.md in your working folder. Handle it as your instructions say, using the job tool.';
     const args = claudeArgs({ tier, model: config.claude.models[tier], prompt, instructionsFile, addDirs: [memoryDir], mcpConfigFile: browser, chrome: browserMode === 'chrome', stream, connectors });
@@ -583,6 +586,21 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
         if (closed.length) log(`chrome: closed ${closed.length} tab(s) of ${primary.key}`);
         if (config.browser.chrome.keepOpen && browserChrome.ensureTab) await browserChrome.ensureTab();
       } catch (e) { log(`chrome cleanup: ${e.message}`); }
+    }
+    // A Remote Control session the run asked for (bot-tool code): started now, its link sent to the chat.
+    const rcReq = readJson(path.join(dir, 'code-request.json'), null);
+    if (rcReq && remote && jobFile.canCode) {
+      try {
+        const tainted = fs.existsSync(path.join(dir, 'web.json'));
+        const rr = tainted ? { ok: false, why: 'this job read web pages or mail, so it cannot open a coding session; ask again in a new message' } : await remote.start(rcReq.repo);
+        const text = rr.ok
+          ? `💻 ${rr.reused ? 'Your' : 'A'} Claude Code session on ${rcReq.repo} is ${rr.reused ? 'still open' : 'ready'}: ${rr.url}\nIt opens in the Claude app. It runs on this Mac with its usual permission prompts and closes after ${config.remoteControl.maxHours} hours.`
+          : `The coding session on ${rcReq.repo} could not start: ${rr.why}.`;
+        const f = path.join(dir, 'code-link.txt');
+        fs.writeFileSync(f, text, { mode: 0o600 });
+        await cli(['send', '--jid', primary.chat, '--text-file', f]);
+        log(`remote control: ${rcReq.repo} ${rr.ok ? 'link sent' : `refused: ${rr.why}`}`);
+      } catch (e) { log(`remote control: ${e.message}`); }
     }
     fs.writeFileSync(path.join(dir, 'claude-result.json'), JSON.stringify({ code: r.code, timedOut: r.timedOut, result: r.result, stderr: r.stderr.slice(-4000) }, null, 2), { mode: 0o600 });
 
