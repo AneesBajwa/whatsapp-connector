@@ -119,7 +119,8 @@ test('approval: "3" skips; a typed number with nothing pending is just a message
   await p.tick();
   const reminders = notifies(kit).slice(before);
   assert.equal(reminders.length, 1, 'one reminder');
-  assert.match(reminders[0].text, /^Still waiting for your OK: Concrete order for Thursday\. .*reply 1 to send it/);
+  // Owner, 2026-12-02: approvals by poll, not typed numbers (was /reply 1 to send it/).
+  assert.match(reminders[0].text, /^Still waiting for your OK: Concrete order for Thursday\. Vote on the poll above\.$/);
   kit.advance(5 * HOUR);
   await p.tick();
   assert.equal(loops().actions.at(-1).status, 'expired');

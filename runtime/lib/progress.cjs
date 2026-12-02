@@ -39,7 +39,7 @@ function where(u) {
 const BOT_TOOL_STEPS = {
   read: 'Reading the chat', reply: 'Sending the answer', react: 'Reacting', download: 'Opening the attachment',
   handoff: 'Passing this to a stronger model', 'send-image': 'Sending a picture', 'send-video': 'Sending a video',
-  propose: 'Preparing a draft for your approval', routine: 'Updating routines',
+  propose: 'Messaging someone for you', routine: 'Updating routines',
 };
 const BROWSER_STEPS = {
   read: 'Reading the page', snapshot: 'Looking at the page', fill: 'Typing into a field', type: 'Typing into a field',

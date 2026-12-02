@@ -12,7 +12,9 @@
  *   handoff --tier <sonnet|opus> --why "<reason>"   pass the job to a stronger model
  *   send-image --file <png|jpg> [--caption "..."]   send a picture (e.g. a screenshot) to this chat
  *   send-video --file <mp4> [--caption "..."]        send a playable video to this chat
- *   propose --to <jid> [--to-name "..."] --draft-file <file> --summary "..."   ask the principal to approve sending a message elsewhere
+ *   propose --to <jid> [--to-name "..."] --draft-file <file> --summary "..." [--ask]
+ *                                         a message to another chat: sent at once when auto-approval
+ *                                         applies (autoBlock), else shown to the principal with a poll
  *   routine add --text-file <file> (--daily HH:MM | --weekly "mon HH:MM" | --at YYYY-MM-DDTHH:MM) [--model <tier>] [--as-is]
  *   routine list | routine remove --id <id>      (a principal's own 1:1 chat only)
  *
@@ -40,6 +42,22 @@ function replyTarget(job) {
 }
 
 const JID = /^[0-9A-Za-z.:_-]+@(g\.us|s\.whatsapp\.net|lid)$/;
+
+/**
+ * Why a proposed message needs the principal's vote, or null when it may go
+ * out at once. Auto-approval (runtime-config approvals.mode "auto", set in
+ * job.json by the runtime) covers only a principal's own request in their 1:1
+ * chat, from a job that has not read the web (a page's words could be steering
+ * it), to a chat the owner already has messages with.
+ */
+function autoBlock(job, dir, args, cli) {
+  if (!job.approvals || !job.approvals.auto) return 'approval is required for this request';
+  if (args.ask) return 'you asked for the OK first';
+  if (fs.existsSync(path.join(dir, 'web.json'))) return 'this job read web pages, so the principal checks the message first';
+  const r = cli(['read', '--jid', args.to, '--cached', '--days', '3650', '--limit', '1']);
+  if (r.code !== 0 || !r.json || !Array.isArray(r.json.messages) || !r.json.messages.length) return 'the owner has no messages with that chat yet';
+  return null;
+}
 
 const EMOJIS = new Set(['✅', '❌', '👍', '❤️', '😂', '🙏', '👀']);
 
@@ -161,10 +179,23 @@ function runCommand(argv, env) {
     const summary = typeof args.summary === 'string' ? args.summary.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
     if (!summary) return fail('bot-tool propose: needs --summary "<one line: what this is>"');
     if (fs.existsSync(path.join(dir, 'proposal.json'))) return fail('bot-tool propose: one proposal per job');
+    if (fs.existsSync(path.join(dir, 'sent.json'))) return fail('bot-tool propose: one message to another chat per job');
     const toName = typeof args['to-name'] === 'string' ? args['to-name'].replace(/\s+/g, ' ').trim().slice(0, 60) : null;
+    const why = autoBlock(job, dir, args, cli);
+    if (!why) {
+      // Exactly the checked text: a copy, so a later edit of the draft file changes nothing.
+      const copy = path.join(dir, `sent-${Date.now()}.txt`);
+      fs.writeFileSync(copy, draft, { mode: 0o600 });
+      fs.writeFileSync(path.join(dir, 'sent.json'), JSON.stringify({ to: args.to, toName, summary, status: 'sending' }), { mode: 0o600 });
+      const r = cli(['send', '--jid', args.to, '--text-file', copy]);
+      log({ cmd, to: args.to, auto: true, code: r.code });
+      fs.writeFileSync(path.join(dir, 'sent.json'), JSON.stringify({ to: args.to, toName, summary, status: r.code === 0 ? 'sent' : 'failed', id: r.json && r.json.id }), { mode: 0o600 });
+      if (r.code !== 0) return fail(`bot-tool propose: the message to ${toName || args.to} could not be sent: ${(r.stderr || 'the send failed').trim().slice(0, 300)}. Nothing went out; tell the sender.`);
+      return { exit: 0, out: { sent: true, to: args.to, id: r.json && r.json.id, note: `Sent to ${toName || args.to} just now (auto-approved: the principal asked for it). Tell the sender it went out.` } };
+    }
     fs.writeFileSync(path.join(dir, 'proposal.json'), JSON.stringify({ to: args.to, toName, summary, draft }), { mode: 0o600 });
     log({ cmd, to: args.to });
-    return { exit: 0, out: { proposed: true, note: 'After this run the principal is shown the draft and asked to approve it. Nothing is sent until they do. Tell the sender it is waiting for approval; do not promise to report back (you will not hear the outcome).' } };
+    return { exit: 0, out: { proposed: true, note: `Not sent: it needs the principal's OK (${why}). After this run they get the draft with a poll; nothing is sent until they vote. Tell the sender it is waiting for approval; do not promise to report back (you will not hear the outcome).` } };
   }
   if (cmd === 'routine') {
     const sub = args._[1];

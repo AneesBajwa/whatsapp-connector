@@ -37,6 +37,7 @@ function createRuntimeKit({ runtime = {}, connectorConfig = BOT_CONFIG, script =
     heldSignal: false,
     progress: { enabled: false }, // the earlier tests run the plain (non-stream) CLI; progress.test covers these
     steer: false,
+    approvals: { mode: 'always' }, // the earlier tests describe every message waiting for a vote; approvals.test covers "auto"
     ...runtime,
   }));
   const logs = { claude: p('fake-claude.log'), connector: p('fake-connector.log'), tool: p('fake-tool.log'), script: p('fake-script.json') };

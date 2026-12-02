@@ -60,7 +60,7 @@ function renderInstructions({ assistant, tier, siblings = [], transcripts = [], 
     tierNotes: tierNotes(tier, browser, noBrowserWhy),
     notes: (routine ? ROUTINE_NOTE : '') + (notes || ''),
     actions: [
-      `- \`${tool} propose --to <chat id> --to-name "<name>" --draft-file draft.txt --summary "<one line>"\`: ask the principal to approve sending a message to another chat (the chat id from the request or context, like 14165550123@s.whatsapp.net or ...@g.us). Write the exact message to draft.txt first. One proposal per job; then tell the sender in your reply that it is waiting for approval.`,
+      `- \`${tool} propose --to <chat id> --to-name "<name>" --draft-file draft.txt --summary "<one line>" [--ask]\`: send a message to another chat (the chat id from the request or context, like 14165550123@s.whatsapp.net or ...@g.us). Write the exact message to draft.txt first. One per job. When the principal asked for it, it may go out at once; otherwise it waits for the principal's OK on a poll. The result says which: tell the sender exactly that (sent, or waiting for approval). Add --ask when the wording or the recipient is your guess, or it says something the principal did not ask you to say.`,
       ...(principal ? [
         `- \`${tool} routine add --text-file task.txt (--daily 07:30 | --weekly "mon 07:30" | --at 2026-12-03T07:30) [--model haiku|sonnet|opus] [--as-is]\`: a task that runs on a schedule (local time) and messages this person with the result. --as-is sends the text itself, with no model (a plain reminder).`,
         `- \`${tool} routine list\` and \`${tool} routine remove --id <id>\`: this person's routines.`,

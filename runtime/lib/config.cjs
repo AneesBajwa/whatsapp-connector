@@ -49,6 +49,10 @@ const DEFAULTS = {
   progress: { enabled: true, firstAfterSeconds: 10, intervalSeconds: 10, screenshots: true, screenshotEverySeconds: 10, maxScreenshots: 30 },
   // A new message in a 1:1 chat while a run works there is handed to that run; "stop" ends it.
   steer: true,
+  // A message to another chat (bot-tool propose): "auto" sends it at once when the principal asked for it in
+  // their own 1:1 chat, the job has not read web pages, and the owner already has messages with that chat;
+  // anything else, and every message with "always", waits for the principal's vote on a poll.
+  approvals: { mode: 'auto' },
   pendingHours: 24,
   followUpHours: 4,
 };
@@ -124,6 +128,7 @@ function loadRuntimeConfig(root, connector) {
   if (typeof c.typing !== 'boolean') throw new Error('runtime-config.json: "typing" must be true or false');
   if (typeof c.heldSignal !== 'boolean') throw new Error('runtime-config.json: "heldSignal" must be true or false');
   if (typeof c.steer !== 'boolean') throw new Error('runtime-config.json: "steer" must be true or false');
+  if (!isObj(c.approvals) || !['auto', 'always'].includes(c.approvals.mode)) throw new Error('runtime-config.json: "approvals.mode" must be "auto" or "always"');
   for (const k of ['enabled', 'screenshots']) {
     if (typeof c.progress[k] !== 'boolean') throw new Error(`runtime-config.json: "progress.${k}" must be true or false`);
   }

@@ -204,6 +204,18 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
   }
 
   /** The model opened steer-N.md (Read, cat, ...): from now on its replies can cover it. Wall clock, like replied.json. */
+  /**
+   * web.json once the job has fetched, searched or browsed the web: from then on
+   * what it writes may carry a page's words, so a message it proposes waits for
+   * the principal's OK (bot-tool propose). The event comes before the tool runs.
+   */
+  function noteWeb(dir, ev) {
+    if (!ev || ev.type !== 'assistant' || !ev.message || !Array.isArray(ev.message.content)) return;
+    const b = ev.message.content.find((x) => x.type === 'tool_use' && /^(WebFetch|WebSearch|mcp__browser__)/.test(String(x.name || '')));
+    if (!b || fs.existsSync(path.join(dir, 'web.json'))) return;
+    try { fs.writeFileSync(path.join(dir, 'web.json'), JSON.stringify({ at: new Date(now()).toISOString(), tool: b.name }), { mode: 0o600 }); } catch { /* best effort: no file means no web seen */ }
+  }
+
   function noteSeen(run, ev) {
     if (!run.steers.length || !ev || ev.type !== 'assistant' || !ev.message || !Array.isArray(ev.message.content)) return;
     for (const b of ev.message.content) {
@@ -446,6 +458,8 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     const principalDm = / \(allowed sender, principal\)/.test(request.from || '') && !isGroup(primary.chat);
     const shotEnv = showProgress && config.progress.screenshots && principalDm
       ? { BOT_PROGRESS_SHOTS: JSON.stringify({ everyMs: config.progress.screenshotEverySeconds * 1000, max: config.progress.maxScreenshots, minGapMs: 3000 }) } : {};
+    // Auto-approval needs the event stream: it is how the runtime sees the job read the web (web.json).
+    jobFile.approvals = { auto: config.approvals.mode === 'auto' && principalDm && isPrompt && !request.forwarded && stream };
     fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(jobFile, null, 2), { mode: 0o600 });
     const instructionsFile = path.join(dir, 'instructions.md');
     let noBrowserWhy = null;
@@ -498,7 +512,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     const stopTyping = startTyping(primary);
     let r;
     try {
-      r = await runClaude({ command: config.claude.command, args, cwd: dir, env, timeoutMs: config.runTimeoutSeconds * 1000, stream, prompt, onEvent: (ev) => { if (progress) progress.onEvent(ev); noteSeen(run, ev); }, control });
+      r = await runClaude({ command: config.claude.command, args, cwd: dir, env, timeoutMs: config.runTimeoutSeconds * 1000, stream, prompt, onEvent: (ev) => { if (progress) progress.onEvent(ev); noteSeen(run, ev); noteWeb(dir, ev); }, control });
     } finally {
       run.closed = true;
       active.delete(primary.chat);

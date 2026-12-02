@@ -4,11 +4,12 @@
  * connector's `notify` (a principal's own 1:1 chat, daily cap, quiet hours).
  *
  * Approvals ("pending actions"). A run that wants a message sent to someone
- * else calls `bot-tool propose`. After the run the runtime (not the model)
- * snapshots the draft, shows it to the principal and asks with a poll
- * [Send it, Edit it first, Skip for now]. The answer is a vote (read from the
- * poll's tally) or a typed 1/2/3 in that chat, handled before any model
- * call. "Send it" sends exactly the snapshot; "Edit it first" gives the
+ * else calls `bot-tool propose`; unless auto-approval sent it at once, after
+ * the run the runtime (not the model) snapshots the draft, shows it to the
+ * principal and asks with a poll [Send it, Edit it first, Skip for now]. The
+ * answer is a vote (read from the poll's tally). A typed 1/2/3 (or "send it",
+ * ...) in that chat still counts, handled before any model call, but only the
+ * poll is offered, unless the poll could not be sent. "Send it" sends exactly the snapshot; "Edit it first" gives the
  * principal's next message the draft to rework; unanswered for followUpHours
  * gets one reminder; after pendingHours the action expires.
  *
@@ -40,7 +41,7 @@ const TYPED = [
   /^(2|edit|edit it|edit it first)$/i,
   /^(3|skip|skip it|skip for now)$/i,
 ];
-const VOTE_CHECK_MS = 15000;
+const VOTE_CHECK_MS = 5000;
 const RETRY_MS = 10 * 60 * 1000; // a notify that failed (quiet hours, cap, connector down) waits this long
 const VOTE_BACKOFF_MS = 5 * 60 * 1000;
 const HOUR = 3600 * 1000;
@@ -118,7 +119,7 @@ function createProactive({ root, config, connectorConfig, now = Date.now, log = 
     const draft = fs.readFileSync(action.draftFile, 'utf8');
     const target = action.toName ? `${action.toName} (${action.to})` : action.to;
     if (!action.textSent) {
-      const r = await notifyText(action.principal.number, `${action.requester} asked me to send this to ${target}:\n\n${draft}\n\n(${action.summary})\n\nReply 1 to send it, 2 to edit it first, 3 to skip it.`);
+      const r = await notifyText(action.principal.number, `${action.requester} asked me to send this to ${target}:\n\n${draft}\n\n(${action.summary})\n\nVote on the poll below.`);
       if (r.code !== 0) { action.retryAt = now() + RETRY_MS; log(`approval ${action.id}: not shown yet: ${oneLine(r.stderr, 200)}`); return; }
       action.textSent = true;
       // Shown: a typed 1/2/3 works from now on, even if the poll does not go out.
@@ -126,7 +127,16 @@ function createProactive({ root, config, connectorConfig, now = Date.now, log = 
       action.deliveredAt = now();
     }
     const p = await notifyPoll(action.principal.number, `Send this to ${action.toName || action.to}?`);
-    if (p.code !== 0 || !p.json || !p.json.id) { action.retryAt = now() + RETRY_MS; log(`approval ${action.id}: poll not sent yet: ${oneLine(p.stderr, 200)}`); return; }
+    if (p.code !== 0 || !p.json || !p.json.id) {
+      action.retryAt = now() + RETRY_MS;
+      log(`approval ${action.id}: poll not sent yet: ${oneLine(p.stderr, 200)}`);
+      // "Vote below" with nothing below: say how to answer without it (once).
+      if (!action.pollFallbackSent) {
+        const f = await notifyText(action.principal.number, 'The poll did not go through. Reply "send it", "edit" or "skip" instead (the poll follows when it can).');
+        if (f.code === 0) action.pollFallbackSent = true;
+      }
+      return;
+    }
     action.pollId = p.json.id;
     action.retryAt = null;
   }
@@ -309,7 +319,7 @@ function createProactive({ root, config, connectorConfig, now = Date.now, log = 
     if (!quiet()) {
       for (const a of loops.actions) {
         if (a.status === 'awaiting' && !a.followedUp && t - a.deliveredAt > config.followUpHours * HOUR && (!a.followRetryAt || a.followRetryAt <= t)) {
-          const r = await notifyText(a.principal.number, `Still waiting for your OK: ${a.summary}. Use the poll above, or reply 1 to send it, 2 to edit it, 3 to skip it.`);
+          const r = await notifyText(a.principal.number, `Still waiting for your OK: ${a.summary}. Vote on the poll above.`);
           if (r.code === 0) a.followedUp = true; else a.followRetryAt = t + RETRY_MS;
         }
       }
