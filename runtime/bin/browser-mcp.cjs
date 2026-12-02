@@ -177,9 +177,10 @@ const ACTION_TOOLS = new Set(['agent_browser_click', 'agent_browser_fill', 'agen
   'agent_browser_check', 'agent_browser_uncheck', 'agent_browser_scroll', 'agent_browser_back', 'agent_browser_forward', 'agent_browser_reload']);
 
 /**
- * When to screenshot (shots: { everyMs, max, minGapMs }): a page whose address
- * (without #fragment) differs from the last one shot, or after an action once
- * everyMs have passed; never closer than minGapMs, never more than max.
+ * When to screenshot (shots: { everyMs, max, minGapMs }): every page whose
+ * address (without #fragment) differs from the last one shot, however soon;
+ * the same page again after an action once everyMs (and minGapMs) have
+ * passed; never more than max.
  */
 function createShotPolicy(shots, clock = Date.now) {
   let count = 0; let lastAt = -Infinity; let lastKey = null;
@@ -187,8 +188,9 @@ function createShotPolicy(shots, clock = Date.now) {
     want(tool, url) {
       if (!shots || !/^https?:/i.test(url || '') || tool === 'agent_browser_close' || tool === 'agent_browser_screenshot') return false;
       const t = clock();
-      if (count >= shots.max || t - lastAt < shots.minGapMs) return false;
-      return url.split('#')[0] !== lastKey || (ACTION_TOOLS.has(tool) && t - lastAt >= shots.everyMs);
+      if (count >= shots.max) return false;
+      if (url.split('#')[0] !== lastKey) return true;
+      return ACTION_TOOLS.has(tool) && t - lastAt >= Math.max(shots.everyMs, shots.minGapMs);
     },
     took(url) { count += 1; lastAt = clock(); lastKey = String(url || '').split('#')[0]; },
     count: () => count,

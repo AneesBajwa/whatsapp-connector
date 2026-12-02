@@ -285,13 +285,12 @@ test('runtime config: progress and steer are on by default and checked', () => w
 
 // ---------------------------------------------------------------- the proxy's screenshots
 
-test('shot policy: each new page; the same page after an action only every everyMs; never closer than minGapMs or over max', () => {
+test('shot policy: every new page however soon; the same page after an action only every everyMs; never over max', () => {
   let t = 0;
   const p = createShotPolicy({ everyMs: 10000, max: 3, minGapMs: 3000 }, () => t);
   assert.equal(p.want('agent_browser_open', 'https://a.com/'), true); p.took('https://a.com/');
-  t = 1000; assert.equal(p.want('agent_browser_open', 'https://b.com/'), false, 'min gap');
   t = 4000; assert.equal(p.want('agent_browser_click', 'https://a.com/#x'), false, 'same page, too soon');
-  assert.equal(p.want('agent_browser_open', 'https://b.com/'), true); p.took('https://b.com/');
+  t = 4500; assert.equal(p.want('agent_browser_open', 'https://b.com/'), true, 'a new page right away'); p.took('https://b.com/');
   t = 15000; assert.equal(p.want('agent_browser_click', 'https://b.com/'), true, 'same page after an action, later'); p.took('https://b.com/');
   assert.equal(p.want('agent_browser_get_text', 'https://b.com/'), false);
   t = 30000; assert.equal(p.want('agent_browser_open', 'https://c.com/'), false, 'max reached');
@@ -331,4 +330,18 @@ test('proxy: after a call lands on a new page the result is held for a screensho
     assert.match(toClient[toClient.length - 1].result.content[0].text, /^Refused: the page went to 127\.0\.0\.1:9399/);
     assert.equal(fs.readFileSync(path.join(jobDir, 'progress.jsonl'), 'utf8').trim().split('\n').length, 1);
   } finally { fs.rmSync(jobDir, { recursive: true, force: true }); }
+});
+
+test('progress: once the answer is out (a reply in tool.log), no new status line; nothing at all for a run answered before the first one', async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bot-prog-')));
+  try {
+    const calls = [];
+    const cli = async (args) => { calls.push(args); return { code: 0, json: { id: 'G1' } }; };
+    const pr = createProgress({ job: { chat: MIKE, promptId: 'P1' }, dir, settings: { firstAfterSeconds: 1, intervalSeconds: 5 }, cli });
+    fs.writeFileSync(path.join(dir, 'tool.log'), `${JSON.stringify({ cmd: 'reply', code: 0 })}\n`);
+    pr.start();
+    await sleep(2600);
+    await pr.stop();
+    assert.deepEqual(calls, []);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

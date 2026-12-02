@@ -103,9 +103,14 @@ function createProgress({ job, dir, settings, cli, now = Date.now, log = () => {
   let shotOffset = 0;
   let toolLines = 0;
   let ended = false;
+  let replied = false; // the answer is out: no new status lines (the prompt is closed)
   let failures = 0;
 
-  const call = (args) => cli(['progress', '--jid', job.chat, '--id', job.promptId, ...args]);
+  const call = async (args) => {
+    const r = await cli(['progress', '--jid', job.chat, '--id', job.promptId, ...args]);
+    if (r.code !== 0) log(`progress ${args[0]} refused (exit ${r.code}): ${String(r.stderr || r.stdout || '').trim().slice(0, 200)}`);
+    return r;
+  };
   const queue = (fn) => { chain = chain.then(fn).catch((e) => log(`progress: ${e.message}`)); return chain; };
 
   function addSteps(list) {
@@ -127,7 +132,11 @@ function createProgress({ job, dir, settings, cli, now = Date.now, log = () => {
     let lines;
     try { lines = fs.readFileSync(path.join(dir, 'tool.log'), 'utf8').split('\n').filter(Boolean); } catch { return; }
     for (const l of lines.slice(toolLines)) {
-      try { if (/^(send-image|send-video|reply)$/.test(JSON.parse(l).cmd)) buried = true; } catch { /* skip */ }
+      try {
+        const cmd = JSON.parse(l).cmd;
+        if (/^(send-image|send-video|reply)$/.test(cmd)) buried = true;
+        if (cmd === 'reply') replied = true;
+      } catch { /* skip */ }
     }
     toolLines = lines.length;
   }
@@ -172,7 +181,7 @@ function createProgress({ job, dir, settings, cli, now = Date.now, log = () => {
     if (t - started < settings.firstAfterSeconds * 1000) return;
     if (statusId && t - statusAt < settings.intervalSeconds * 1000) return;
     statusAt = t;
-    queue(async () => { if (!ended) { const text = render(); if (text !== lastText || buried) await sendStatus(text); } });
+    queue(async () => { if (!ended && !replied) { const text = render(); if (text !== lastText || buried) await sendStatus(text); } });
   }
 
   return {
