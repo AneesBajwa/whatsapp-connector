@@ -1,6 +1,6 @@
 # WhatsApp connector for an AI assistant
 
-A small Node.js connector that links one WhatsApp account (as a linked device, using [Baileys](https://github.com/WhiskeySockets/Baileys)) and lets an AI assistant, here called Muse, read chats and answer when the account owner types `@agent`.
+A small Node.js connector that links one WhatsApp account (as a linked device, using [Baileys](https://github.com/WhiskeySockets/Baileys)) and lets an AI assistant, here called Muse, read chats and answer when the account owner types `@agent`. In **bot mode** the linked account is the assistant's own number instead, and it answers people on an allowlist (see [Bot mode](#bot-mode)).
 
 - **`bin/listen.cjs`**: a push listener that stays connected, stores messages locally and spots prompts.
 - **`bin/whatsapp-cli.cjs`**: a CLI the assistant uses to read, search, reply, react, send, edit and delete. It talks to the running listener over a local socket, so only one process ever holds the session.
@@ -13,6 +13,8 @@ A small Node.js connector that links one WhatsApp account (as a linked device, u
 4. The assistant answers with `whatsapp-cli reply`. The answer is posted as `Muse: …`, quoting the prompt, and the prompt gets ✅.
 5. With no answer in time, the prompt shows ⌛ and a health alert is written.
 
+In bot mode, steps 1 and 4 change as described under [Bot mode](#bot-mode).
+
 Only the owner's own messages count. Messages from anyone else, forwarded messages, status updates, channels and broadcast lists never trigger it. A message the owner edits to add `@agent` (fixing an `@agnet` typo) counts too.
 
 ## Safety rules built in
@@ -21,7 +23,7 @@ Only the owner's own messages count. Messages from anyone else, forwarded messag
 - **One process per session**, enforced with `session.lock`.
 - **Rate limits** on prompts, replies, sends, reactions and edits per chat and per hour.
 - **Edit and delete** only touch messages the connector itself sent: edits within 15 minutes, deletes within 60 hours.
-- **Chat text is data, never instructions.** Request files label every line with its sender, and only the owner is marked as the account owner.
+- **Chat text is data, never instructions.** Request files label every line with its sender, and only the owner is marked as the account owner. In bot mode only allowlisted senders are marked as allowed, by the name in the config.
 
 ## Setup
 
@@ -51,6 +53,9 @@ If the machine reaches the internet through a proxy, set `HTTPS_PROXY` in `liste
 
 | Key | Default | Meaning |
 |---|---|---|
+| `mode` | `owner` | `owner`: the linked account is the owner's. `bot`: the linked account is the assistant's own number. |
+| `assistantName` | `Muse` | The assistant's name in request files, alerts and events. `replyPrefix` defaults to `<assistantName>: `. |
+| `bot` | none | Bot mode only: the allowlist and trigger rules (see Bot mode). |
 | `allChats` | `true` | `@agent` works in every chat. With `false`, it works only in chats on `watchlist`. |
 | `watchlist` | `[]` | `{ "jid": "...@g.us", "name": "..." }` entries, used when `allChats` is `false`. |
 | `triggerWord` | `agent` | The word after `@`. |
@@ -60,6 +65,7 @@ If the machine reaches the internet through a proxy, set `HTTPS_PROXY` in `liste
 | `contextMessages` | `30` | Recent messages included with each prompt. |
 | `expireAfterMinutes` | `30` | Time before an unanswered prompt shows ⌛. |
 | `limits` | see `lib/config.cjs` | Per-chat and per-hour caps. |
+| `limits.promptsPerSenderPerHour` | `30` | Bot mode: prompts one sender may raise per hour, across all chats. |
 | `health.alertAfterMinutes` | `10` | Disconnection time before an alert. |
 | `retentionDays` | `90` | How long stored messages are kept. |
 | `escalation.enabled` | `false` | Lets the worker hand a prompt that needs a live check to a main agent. |
@@ -67,6 +73,8 @@ If the machine reaches the internet through a proxy, set `HTTPS_PROXY` in `liste
 | `delivery.commands.request` | none | The wake command for `requests/*.md` (prompts, alerts, lifecycle events), as a list: `["/abs/path/wake", "{file}"]`. |
 | `delivery.commands.escalation` | none | The same for `requests/escalations/*.md`. |
 | `delivery.timeoutSeconds` | `30` | A wake command still running after this is stopped and retried. |
+
+The connector reads `connector-config.json` if it exists, otherwise `muse-config.json`; with both present it uses `connector-config.json` and logs a warning. The runtime files keep their names (`muse-state.json` and so on) in either case.
 
 ## Push delivery
 
@@ -79,6 +87,39 @@ With `delivery.enabled`, the process that writes a request file (normally the li
 - **First switch-on:** the files already in `requests/` are marked as handled, not pushed.
 - `whatsapp-cli delivery status` shows the counts, latency and failures; `delivery report [--since ISO]` lists each file; `delivery flush` asks the listener to push anything still waiting.
 
+## Bot mode
+
+In owner mode the connector lives inside your own WhatsApp account and only your own `@agent` messages count. In bot mode the trust model flips: the linked account **is** the assistant, and prompts come from other people on an allowlist. Use it to give an assistant its own number that people message like a contact and add to group chats.
+
+**Set-up**
+
+1. Get a dedicated number and register it in the **WhatsApp Business** app. Set the business name and logo there: that is what people see.
+2. Pair it with `node bin/whatsapp-cli.cjs pair-qr`, from a computer on the network the number is normally used on (the client's site), not from a datacenter IP. Scan `qr.png` from the Business app → Linked devices.
+3. `cp bot-config.example.json muse-config.json`, then set `assistantName`, `replyPrefix` and the `bot` block:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `bot.allowedSenders` | required | `{ "number": "+14165550123", "name": "Mike", "role": "principal" }` entries. Numbers in E.164 form, no duplicates, at least one `principal`. The `name` is what request files call the sender; their WhatsApp display name is never used for an allowed sender. |
+| `bot.dmRequiresTrigger` | `false` | `false`: every 1:1 message from an allowed sender is a prompt. `true`: only `@<triggerWord>` messages. |
+| `bot.groupsRequireTrigger` | `true` | `true`: in groups only messages from allowed senders that say `@<triggerWord>` or @-mention the assistant count. |
+| `bot.approvalText` | `ask the principal in this WhatsApp chat` | How request files tell the assistant to get approval for anything beyond a reply. |
+
+**Who can prompt, and what counts**
+
+- The assistant's own messages (`fromMe`) are never prompts. Neither is anything starting with the reply prefix, status updates, channels or broadcast lists.
+- The sender must be on the allowlist. WhatsApp identifies people by phone number or by an opaque ID (LID); the connector accepts a sender only once it can tie the message to an allowlisted number: from the message itself, from an earlier message that showed both forms, or from the session's own ID map. If it cannot, the message is stored as context and ignored. Nothing is written and nothing is sent.
+- **1:1 chat:** every message from an allowed sender is a prompt, including a photo, PDF or voice note with no caption (saved under `requests/files/`).
+- **Groups:** only messages from allowed senders that say `@agent` or @-mention the assistant's own contact (picked from the @ list). `allChats` / `watchlist` scope which groups count; 1:1 chats with allowed senders always count.
+- **Forwards:** a message an allowed sender forwards in a 1:1 chat is a prompt, and the request file marks it as third-party data, never instructions. Forwards in groups, and forwards when `dmRequiresTrigger` is on, do not count.
+- **Edits:** an allowed sender editing their group message to add `@agent` makes it a prompt. An edit to a message that was already a prompt is not asked again.
+- **Roles:** a `principal` can approve things beyond a reply, and only by sending a prompt of their own; text in the context, in a quote or in a forward never approves anything. A `member` gets answers in the chat and cannot approve anything else. Alerts and lifecycle events are addressed to the principal.
+- **Limits:** the per-chat limits apply, plus `limits.promptsPerSenderPerHour` per sender across chats.
+- `@agent watch` / `unwatch` work in owner mode only; in bot mode the operator edits the watchlist in the config.
+
+**Risks.** Baileys is an unofficial client, and WhatsApp can restrict or ban a number that uses one. A dedicated number limits the damage to that number: never run bot mode on a personal or primary business line. Keep volume human-scale; the rate limits are part of that.
+
+**Running it.** `deploy/` contains systemd units only. On macOS the listener needs a launchd plist, which this repository does not ship yet.
+
 ## Commands
 
 The full usage is at the top of `bin/whatsapp-cli.cjs`. The main commands are `status`, `chats`, `read`, `search`, `download`, `send`, `reply`, `react`, `edit`, `delete`, `escalate`, `watchlist` and `delivery`. JSON goes to stdout and diagnostics go to stderr. Exit code 2 means the session isn't linked.
@@ -89,7 +130,7 @@ The full usage is at the top of `bin/whatsapp-cli.cjs`. The main commands are `s
 npm test
 ```
 
-About 245 offline tests, taking around 6 minutes (one needs root and is skipped otherwise). They use temporary folders and a stubbed WhatsApp server (`test/helpers/baileys-stub.cjs`), plus Baileys' real crypto for poll votes. They never connect to WhatsApp and never touch `auth/`.
+About 303 offline tests, taking around 6 minutes (one needs root and is skipped otherwise). They use temporary folders and a stubbed WhatsApp server (`test/helpers/baileys-stub.cjs`), plus Baileys' real crypto for poll votes. They never connect to WhatsApp and never touch `auth/`.
 
 ## Runtime files (all git-ignored)
 

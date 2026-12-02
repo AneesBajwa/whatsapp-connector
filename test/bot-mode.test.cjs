@@ -685,3 +685,19 @@ test('status: an unreadable config still reports the connection, without the mod
     kit.cleanup();
   }
 });
+
+// ---------------------------------------------------------------- shipped example
+
+test('bot-config.example.json is a valid bot config with placeholder numbers', () => {
+  const example = JSON.parse(fs.readFileSync(path.join(KIT_ROOT, 'bot-config.example.json'), 'utf8'));
+  const kit = createKit({ config: example });
+  try {
+    const config = loadConfig(kit.dir);
+    assert.equal(config.mode, 'bot');
+    assert.equal(config.assistantName, 'Acme Assistant');
+    assert.ok(config.bot.allowedSenders.some((s) => s.role === 'principal'));
+    for (const s of config.bot.allowedSenders) assert.match(s.number, /^\+1555555\d{4}$/, 'a placeholder number');
+  } finally {
+    kit.cleanup();
+  }
+});

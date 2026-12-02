@@ -1,0 +1,31 @@
+{
+  "mode": "bot",
+  "assistantName": "Acme Assistant",
+  "replyPrefix": "Acme: ",
+  "ownerName": "the operator",
+  "triggerWord": "agent",
+  "allChats": true,
+  "watchlist": [],
+  "bot": {
+    "allowedSenders": [
+      { "number": "+15555550100", "name": "Mike", "role": "principal" },
+      { "number": "+15555550101", "name": "Sara", "role": "member" }
+    ],
+    "dmRequiresTrigger": false,
+    "groupsRequireTrigger": true,
+    "approvalText": "ask the principal in this WhatsApp chat"
+  },
+  "promptMaxAgeMinutes": 60,
+  "contextMessages": 30,
+  "limits": {
+    "promptsPerChatPerHour": 60,
+    "promptsPerSenderPerHour": 60,
+    "repliesPerPrompt": 3,
+    "repliesPerChatPerHour": 60
+  },
+  "expireAfterMinutes": 30,
+  "health": {
+    "alertAfterMinutes": 10
+  },
+  "retentionDays": 90
+}
