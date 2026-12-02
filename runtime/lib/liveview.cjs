@@ -4,8 +4,9 @@
  * private link shows its tab, refreshed every couple of seconds. Frames are taken
  * over the debugging port with Page.captureScreenshot on the run's own tab
  * (the last one browser-targets.json lists), which works on a background tab
- * and does not disturb the run (a background tab is not throttled: probed,
- * timers and animation frames run at full rate).
+ * and does not disturb the run. The first input of a hand-over brings the
+ * run's tab to the front (Page.bringToFront), so a tab that is not the
+ * active one is not throttled while a person drives it.
  *
  * Hand-over (remote control): only while the run has asked for it. A run that
  * meets a check it cannot pass (a CAPTCHA) calls `bot-tool handover`, which
@@ -13,9 +14,11 @@
  * While that is open, the page turns into a remote control for the run's own
  * tab: pointer down/move/up (taps, drags, sliders), typed text, a few keys and
  * scrolling, sent as CDP Input events, never anything else; "Done" closes it
- * and hands the tab back. Input is refused at any other time, from another
- * origin, and (behind tailscale serve) from any Tailscale login but the Mac
- * owner's. Typed text is never logged or stored.
+ * and hands the tab back. Only behind tailscale serve (https, where Tailscale
+ * names the viewer), and only for the Mac owner's own Tailscale login: with no
+ * owner login known, or on a plain-http link, input is refused. Also refused
+ * at any other time and from another origin. Typed text is never logged or
+ * stored.
  *
  * Reach: the server listens only on this Mac's Tailscale address (100.x, from
  * `tailscale ip -4`), so only devices on the owner's tailnet can open it; no
@@ -63,6 +66,7 @@ async function driveTab(chromePort, id, state, act) {
     if (!tab || !tab.webSocketDebuggerUrl) return false;
     state.cdp = cdpSession(tab.webSocketDebuggerUrl);
     try { await state.cdp.ready; } catch { state.cdp = null; return false; }
+    await state.cdp.send('Page.bringToFront'); // a tab that is not the active one may be throttled
   }
   const c = state.cdp;
   if (act.a === 'text') return !!(await c.send('Input.insertText', { text: act.text }));
@@ -262,7 +266,8 @@ function createLiveView({ settings, chromePort, host = undefined, linkHost = und
     try { origin = new URL(String(req.headers.origin || '')).origin; } catch { /* none */ }
     if (!base || origin !== new URL(base).origin) return json(403, { error: 'wrong origin' });
     if (!/^application\/json\b/.test(String(req.headers['content-type'] || ''))) return json(415, { error: 'json only' });
-    if (owner && req.headers['tailscale-user-login'] !== owner) return json(403, { error: 'only the owner\'s Tailscale login may take control' });
+    // Fail closed: input only behind tailscale serve (which names the viewer) and only from the owner's login.
+    if (!owner || req.headers['tailscale-user-login'] !== owner) return json(403, { error: 'only the Mac owner\'s Tailscale login may take control (over the https link)' });
     const body = await readBody(req, 4096);
     let act = null;
     try { act = JSON.parse(body); } catch { /* bad */ }
@@ -388,6 +393,8 @@ function createLiveView({ settings, chromePort, host = undefined, linkHost = und
     },
     active: () => runs.size,
     ready: () => !!base,
+    /** Whether a hand-over can work: the https link with a known owner login. */
+    canControl: () => !!(base && served !== null && owner),
     port: () => (server && server.address() ? server.address().port : null),
   };
 }

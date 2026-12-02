@@ -135,23 +135,26 @@ test('hand-over: input only while the run asked for it, only same-origin JSON, o
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvh-'));
   const driven = [];
   const lv = createLiveView({
-    settings: { enabled: true, port: 0, intervalSeconds: 2 }, chromePort: 9, host: '127.0.0.1',
+    settings: { enabled: true, port: 0, intervalSeconds: 2, linkName: 'serve' }, chromePort: 9,
+    serve: () => ({ ok: true }), certName: () => 'mac.tailnet.ts.net', ownerLogin: () => 'owner@example.com',
     capture: async () => ({ jpg: Buffer.from('J'), page: 'captcha.example/check' }),
     drive: async (port, id, state, act) => { driven.push({ id, act }); return true; },
   });
   try {
     assert.ok((await lv.start()).ok);
+    assert.equal(lv.canControl(), true);
     const v = lv.open(dir);
     const origin = new URL(v.url).origin;
+    const local = v.url.replace(/^https:\/\/[^/]+/, `http://127.0.0.1:${lv.port()}`); // what tailscale serve proxies to
     fs.writeFileSync(path.join(dir, 'browser-targets.json'), JSON.stringify(['T1']));
-    const post = (body, headers = {}) => fetch(`${v.url}/input`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin, ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) });
+    const post = (body, headers = {}) => fetch(`${local}/input`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin, 'Tailscale-User-Login': 'owner@example.com', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) });
     assert.equal((await post({ a: 'down', x: 0.5, y: 0.5 })).status, 409, 'the bot has not asked');
-    assert.equal((await fetch(`${v.url}/frame.jpg`)).headers.get('x-handover'), null);
+    assert.equal((await fetch(`${local}/frame.jpg`)).headers.get('x-handover'), null);
     fs.writeFileSync(path.join(dir, 'handover.json'), JSON.stringify({ state: 'open', reason: 'Tick "I am not a robot"' }));
-    const f = await fetch(`${v.url}/frame.jpg?h`);
+    const f = await fetch(`${local}/frame.jpg?h`);
     assert.equal(decodeURIComponent(f.headers.get('x-handover')), 'Tick "I am not a robot"', 'the page turns into a remote control');
     assert.equal((await post({ a: 'down', x: 0.5, y: 0.5 }, { Origin: 'https://evil.example' })).status, 403, 'another origin');
-    assert.equal((await fetch(`${v.url}/input`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'text/plain' }, body: '{"a":"up","x":0,"y":0}' })).status, 415);
+    assert.equal((await fetch(`${local}/input`, { method: 'POST', headers: { Origin: origin, 'Tailscale-User-Login': 'owner@example.com', 'Content-Type': 'text/plain' }, body: '{"a":"up","x":0,"y":0}' })).status, 415);
     for (const bad of [{ a: 'eval', code: '1' }, { a: 'down', x: 2, y: 0 }, { a: 'key', key: 'F12' }, { a: 'text', text: '' }, { a: 'wheel', x: 0, y: 0, dy: 50 }, 'not json']) {
       assert.equal((await post(bad)).status, 400, JSON.stringify(bad));
     }
@@ -190,4 +193,23 @@ test('hand-over behind tailscale serve: only the Mac owner\'s Tailscale login ma
     assert.equal((await post('someone-else@example.com')).status, 403);
     assert.equal((await post('owner@example.com')).status, 200);
   } finally { lv.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('hand-over fails closed: no input on a plain-http link, nor behind serve when the owner login is unknown', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvc-'));
+  fs.writeFileSync(path.join(dir, 'browser-targets.json'), JSON.stringify(['T1']));
+  fs.writeFileSync(path.join(dir, 'handover.json'), JSON.stringify({ state: 'open', reason: 'x' }));
+  const drive = async () => { throw new Error('must not drive'); };
+  const plain = createLiveView({ settings: { enabled: true, port: 0, intervalSeconds: 2 }, chromePort: 9, host: '127.0.0.1', drive, capture: async () => null });
+  const noOwner = createLiveView({ settings: { enabled: true, port: 0, intervalSeconds: 2, linkName: 'serve' }, chromePort: 9, serve: () => ({ ok: true }), certName: () => 'mac.tailnet.ts.net', ownerLogin: () => null, drive, capture: async () => null });
+  try {
+    for (const lv of [plain, noOwner]) {
+      assert.ok((await lv.start()).ok);
+      assert.equal(lv.canControl(), false, 'the engine offers no hand-over');
+      const v = lv.open(dir);
+      const local = v.url.replace(/^https?:\/\/[^/]+/, `http://127.0.0.1:${lv.port()}`);
+      const r = await fetch(`${local}/input`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: new URL(v.url).origin, 'Tailscale-User-Login': 'anyone@example.com' }, body: '{"a":"down","x":0.1,"y":0.1}' });
+      assert.equal(r.status, 403);
+    }
+  } finally { plain.stop(); noOwner.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

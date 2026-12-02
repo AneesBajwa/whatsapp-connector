@@ -544,10 +544,10 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     }
     const shots = browserMode === 'chrome' && !!shotEnv.BOT_PROGRESS_SHOTS;
     const view = shots && liveView ? liveView.open(dir) : null; // same chats as the screenshots
-    const canHandOver = !!(view && jobFile.canAsk);
+    const canHandOver = !!(view && jobFile.canAsk && liveView.canControl && liveView.canControl());
     const liveNotes = [
       shots ? '- A screenshot of each page you open (and now and then while you work on one) is sent to the chat for you. Use send-image only to show one specific thing.' : '',
-      canHandOver ? `- A CAPTCHA, "are you human" check or puzzle you cannot pass: never try to solve or get around it. Run \`${toolCommand()} handover --reason "<what they need to do, in one line>"\`: the principal gets a link that lets them drive your tab from their phone, and the command returns when they tap Done (or no answer yet: \`handover --wait\`; to give up: \`handover --cancel\`). Then take a new snapshot and carry on. Also for a step on the page only they can do. Never for a password or card number they would type for you.` : '',
+      canHandOver ? `- A CAPTCHA, "are you human" check or puzzle you cannot pass: never try to solve or get around it. Run \`${toolCommand()} handover --reason "<what they need to do, in one line>"\`: the principal gets a link that lets them drive your tab from their phone, and the command returns when they tap Done (or no answer yet: \`handover --wait\`; to give up: \`handover --cancel\`). Then take a new snapshot and carry on. Only for a CAPTCHA or human check: never for a login, a password, a two-factor code or a card number (deal with those as you normally would, or say in your reply what is needed).` : '',
       steerable && stream ? '- The sender sees what you are doing and may add a message while you work: you will be told about a file `steer-N.md`. Read it and adjust.' : '',
     ].filter(Boolean);
     const liveNote = liveNotes.length ? `\n## While you work\n${liveNotes.join('\n')}\n` : '';
