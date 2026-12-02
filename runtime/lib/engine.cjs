@@ -635,6 +635,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       // still open. Its claude process was ended with the runtime: one left running would answer the prompt behind
       // the new runtime's back (seen live: a rerun then could not post progress to the answered prompt).
       await finish('↻ Interrupted by a restart; starting over');
+      countRun(tier, -1); // the rerun counts, not this one
       logRun({ ...base, outcome: 'interrupted' });
       return;
     }

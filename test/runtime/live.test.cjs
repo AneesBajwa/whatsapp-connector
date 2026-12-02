@@ -418,4 +418,6 @@ test('shutdown: stopAll ends running runs at once; the job stays queued with its
   assert.match(JSON.stringify(q[0]), /P1/);
   assert.equal(q[0].attempts || 0, 0, 'queued as it was: no attempt counted');
   assert.deepEqual(engine.tick(), [], 'no new run while stopping');
+  const u = engine.usage();
+  assert.equal(u.haiku + u.sonnet + u.opus, 0, 'the interrupted run is not counted against the daily cap');
 }));
