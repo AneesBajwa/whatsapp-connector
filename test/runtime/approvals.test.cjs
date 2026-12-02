@@ -163,3 +163,98 @@ test('approval: when the poll cannot be sent, the principal is told once how to 
   assert.equal(texts.filter((t) => /The poll did not go through/.test(t)).length, 1, 'said once, not on every retry');
   assert.equal(loops().actions[0].status, 'awaiting', 'a typed "send it" still works meanwhile');
 }));
+
+// ---------------------------------------------------------------- bot-tool ask (a poll mid-run)
+
+const { spawn, spawnSync } = require('child_process');
+const os = require('os');
+const TOOL = path.join(__dirname, '..', '..', 'runtime', 'bin', 'bot-tool.cjs');
+const FAKE_CONNECTOR = path.join(__dirname, 'fake-connector.cjs');
+
+function askJob(over = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-ask-'));
+  const log = path.join(dir, 'connector.log');
+  fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify({ chat: MIKE, promptId: 'Q1', kind: 'prompt', connectorCommand: [process.execPath, FAKE_CONNECTOR], root: dir, canAsk: true, ...over }));
+  const env = { ...process.env, BOT_JOB_DIR: dir, FAKE_CONNECTOR_LOG: log };
+  const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  return { dir, env, calls, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+const tool = (j, args, env = {}) => spawnSync(process.execPath, [TOOL, ...args], { encoding: 'utf8', env: { ...j.env, ...env } });
+
+test('ask: a poll in the principal\'s chat; the vote comes back to the run', () => {
+  const j = askJob();
+  try {
+    const r = tool(j, ['ask', '--question', 'Pay $42.50 for the parking permit?', '--options', 'Pay it|Not now'], { FAKE_CONNECTOR_VOTE: 'Pay it' });
+    assert.equal(r.status, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.answered, true);
+    assert.equal(out.choice, 'Pay it');
+    const notify = j.calls().find((c) => c.cmd === 'notify');
+    assert.equal(notify.args.jid, MIKE, 'in the chat the principal is in');
+    assert.deepEqual(notify.poll, { question: 'Pay $42.50 for the parking permit?', options: ['Pay it', 'Not now'] });
+    assert.equal(JSON.parse(fs.readFileSync(path.join(j.dir, 'asks.json'), 'utf8')).length, 1);
+    assert.match(fs.readFileSync(path.join(j.dir, 'tool.log'), 'utf8'), /"cmd":"ask"/, 'the status line goes below the poll');
+  } finally { j.done(); }
+});
+
+test('ask: no vote within the wait: the run is told how to keep waiting; --poll-id waits on the same poll', () => {
+  const j = askJob();
+  try {
+    let r = tool(j, ['ask', '--question', 'Book the 7pm table?', '--wait', '1'], { FAKE_CONNECTOR_VOTE: '' });
+    let out = JSON.parse(r.stdout);
+    assert.equal(out.answered, false);
+    assert.match(out.note, /No vote yet\. To keep waiting: ask --poll-id N1\. Otherwise do not take the step/);
+    assert.deepEqual(j.calls().find((c) => c.cmd === 'notify').poll.options, ['Yes, go ahead', 'No'], 'yes/no by default');
+    r = tool(j, ['ask', '--poll-id', out.pollId, '--wait', '1'], { FAKE_CONNECTOR_VOTE: 'Yes, go ahead' });
+    out = JSON.parse(r.stdout);
+    assert.equal(out.choice, 'Yes, go ahead');
+    assert.equal(j.calls().filter((c) => c.cmd === 'notify').length, 1, 'no second poll');
+  } finally { j.done(); }
+});
+
+test('ask: a message from the principal while it waits ends the wait', async () => {
+  const j = askJob();
+  try {
+    const child = spawn(process.execPath, [TOOL, 'ask', '--question', 'Submit the form?'], { env: { ...j.env, FAKE_CONNECTOR_VOTE: '' } });
+    let stdout = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    await new Promise((r) => setTimeout(r, 1500));
+    const job = JSON.parse(fs.readFileSync(path.join(j.dir, 'job.json'), 'utf8'));
+    fs.writeFileSync(path.join(j.dir, 'job.json'), JSON.stringify({ ...job, steers: [{ promptId: 'Q2', file: 'steer-1.md' }] }));
+    const started = Date.now();
+    await new Promise((r) => child.on('close', r));
+    assert.ok(Date.now() - started < 5000, 'returned well before the 90 s wait');
+    const out = JSON.parse(stdout);
+    assert.equal(out.answered, false);
+    assert.match(out.note, /wrote instead of voting: read steer-1\.md/);
+  } finally { j.done(); }
+});
+
+test('ask: not outside a principal\'s own chat; a refused poll says to ask in the reply; bad options refused', () => {
+  const j = askJob({ canAsk: false });
+  try {
+    assert.match(tool(j, ['ask', '--question', 'Go?']).stderr, /only in a principal's own chat; ask in your reply instead/);
+  } finally { j.done(); }
+  const k = askJob();
+  try {
+    assert.match(tool(k, ['ask', '--question', 'Go?'], { FAKE_CONNECTOR_QUIET: '1' }).stderr, /the poll could not be sent \(notify: quiet hours.*Ask in your reply instead, and stop/);
+    assert.match(tool(k, ['ask', '--question', 'Go?', '--options', 'Only one']).stderr, /2 to 12 different answers/);
+    assert.match(tool(k, ['ask']).stderr, /needs --question/);
+  } finally { k.done(); }
+});
+
+test('instructions: in the principal\'s own chat what they asked for is approved and `ask` is offered; a member\'s job asks in the reply', () => withKit({ runtime: { ...AUTO, browser: { enabled: true, command: ['agent-browser', 'mcp'], mode: 'isolated', who: 'everyone' } }, script: { runs: [{ steps: [{ write: { 'a.txt': 'ok' } }, { tool: ['reply', '--text-file', 'a.txt'] }] }] } }, async ({ kit, run }) => {
+  prompt(kit, { chat: MIKE, id: 'I1', text: 'book a table at https://example.com for 7pm' });
+  prompt(kit, { chat: SARA, id: 'I2', text: 'book a table at https://example.com', from: SARA_FROM });
+  await run();
+  const byChat = Object.fromEntries(kit.claudeCalls().map((c) => [JSON.parse(fs.readFileSync(path.join(c.jobDir, 'job.json'), 'utf8')).chat, c]));
+  const instr = (c) => fs.readFileSync(c.argv[c.argv.indexOf('--append-system-prompt-file') + 1], 'utf8');
+  const mine = instr(byChat[MIKE]);
+  assert.match(mine, /Anything else the principal asked you to do is approved: do it\./);
+  assert.match(mine, /Doing what the principal asked for is approved, including submitting a form/);
+  assert.match(mine, /bot-tool\.cjs ask --question/);
+  assert.doesNotMatch(mine, /ask in your reply and stop/);
+  const theirs = instr(byChat[SARA]);
+  assert.match(theirs, /needs the principal's approval: ask in your reply and stop/);
+  assert.doesNotMatch(theirs, / ask --question/);
+}));

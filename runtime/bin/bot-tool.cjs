@@ -15,6 +15,9 @@
  *   propose --to <jid> [--to-name "..."] --draft-file <file> --summary "..." [--ask]
  *                                         a message to another chat: sent at once when auto-approval
  *                                         applies (autoBlock), else shown to the principal with a poll
+ *   ask --question "..." [--options "Yes, go ahead|No"] | ask --poll-id <id>
+ *                                         a poll to the principal (their own 1:1 chat): waits up to
+ *                                         ASK_WAIT_MS for the vote, or returns early on a new message
  *   routine add --text-file <file> (--daily HH:MM | --weekly "mon HH:MM" | --at YYYY-MM-DDTHH:MM) [--model <tier>] [--as-is]
  *   routine list | routine remove --id <id>      (a principal's own 1:1 chat only)
  *
@@ -57,6 +60,37 @@ function autoBlock(job, dir, args, cli) {
   const r = cli(['read', '--jid', args.to, '--cached', '--days', '3650', '--limit', '1']);
   if (r.code !== 0 || !r.json || !Array.isArray(r.json.messages) || !r.json.messages.length) return 'the owner has no messages with that chat yet';
   return null;
+}
+
+const ASK_WAIT_MS = 90000; // under the Bash tool's 2-minute default
+const ASK_POLL_MS = 2000;
+const ASK_OPTIONS = ['Yes, go ahead', 'No'];
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * Wait for a vote on the ask poll `pollId`. Returns early when the principal
+ * writes instead (a new steer in job.json). The tally comes from the store
+ * (`read --cached`), which the listener keeps current.
+ */
+function waitForVote({ dir, job, cli, pollId, waitMs, now = Date.now }) {
+  const steersAt = (JSON.parse(fs.readFileSync(path.join(dir, 'job.json'), 'utf8')).steers || []).length;
+  const until = now() + waitMs;
+  for (;;) {
+    const r = cli(['read', '--jid', job.chat, '--cached', '--days', '2', '--limit', '200']);
+    const m = r.code === 0 && r.json && Array.isArray(r.json.messages) ? r.json.messages.find((x) => x.id === pollId) : null;
+    const tally = m && m.poll && Array.isArray(m.poll.options) ? m.poll.options : null;
+    if (tally) {
+      const voted = tally.filter((o) => o.votes > 0);
+      if (voted.length) return { answered: true, choice: voted[0].name, pollId, note: `The principal voted "${voted[0].name}".` };
+    }
+    const steers = JSON.parse(fs.readFileSync(path.join(dir, 'job.json'), 'utf8')).steers || [];
+    if (steers.length > steersAt) {
+      const s = steers[steers.length - 1];
+      return { answered: false, pollId, message: s.file, note: `The principal wrote instead of voting: read ${s.file}. If it answers your question, go by it.` };
+    }
+    if (now() >= until) return { answered: false, pollId, note: `No vote yet. To keep waiting: ask --poll-id ${pollId}. Otherwise do not take the step: say in your reply what you are waiting for, and stop.` };
+    sleepSync(ASK_POLL_MS);
+  }
 }
 
 const EMOJIS = new Set(['✅', '❌', '👍', '❤️', '😂', '🙏', '👀']);
@@ -197,6 +231,33 @@ function runCommand(argv, env) {
     log({ cmd, to: args.to });
     return { exit: 0, out: { proposed: true, note: `Not sent: it needs the principal's OK (${why}). After this run they get the draft with a poll; nothing is sent until they vote. Tell the sender it is waiting for approval; do not promise to report back (you will not hear the outcome).` } };
   }
+  if (cmd === 'ask') {
+    if (!job.canAsk) return fail('bot-tool ask: only in a principal\'s own chat; ask in your reply instead and stop');
+    const asks = fs.existsSync(path.join(dir, 'asks.json')) ? JSON.parse(fs.readFileSync(path.join(dir, 'asks.json'), 'utf8')) : [];
+    const waitMs = Math.min(Math.max((parseInt(args.wait, 10) || ASK_WAIT_MS / 1000) * 1000, 1000), ASK_WAIT_MS);
+    if (typeof args['poll-id'] === 'string') {
+      const a = asks.find((x) => x.pollId === args['poll-id']);
+      if (!a) return fail(`bot-tool ask: no poll ${args['poll-id']} in this job`);
+      log({ cmd: 'ask-wait', pollId: a.pollId });
+      return { exit: 0, out: waitForVote({ dir, job, cli, pollId: a.pollId, waitMs }) };
+    }
+    const question = typeof args.question === 'string' ? args.question.replace(/\s+/g, ' ').trim() : '';
+    if (!question) return fail('bot-tool ask: needs --question "<what you want to do, in one line>"');
+    if (question.length > 255) return fail('bot-tool ask: the question is over 255 characters');
+    const options = typeof args.options === 'string' ? args.options.split('|').map((o) => o.trim()).filter(Boolean) : ASK_OPTIONS;
+    if (options.length < 2 || options.length > 12 || options.some((o) => o.length > 100) || new Set(options).size !== options.length) {
+      return fail('bot-tool ask: --options needs 2 to 12 different answers, separated by |, each up to 100 characters');
+    }
+    if (asks.length >= 5) return fail('bot-tool ask: at most 5 polls per job; ask in your reply instead');
+    const file = path.join(dir, `ask-${asks.length + 1}.json`);
+    fs.writeFileSync(file, JSON.stringify({ question, options }), { mode: 0o600 });
+    const r = cli(['notify', '--jid', job.chat, '--poll-file', file]);
+    log({ cmd, code: r.code });
+    if (r.code !== 0 || !r.json || !r.json.id) return fail(`bot-tool ask: the poll could not be sent (${(r.stderr || 'notify failed').trim().slice(0, 200)}). Ask in your reply instead, and stop.`);
+    asks.push({ pollId: r.json.id, question, options, at: new Date().toISOString() });
+    fs.writeFileSync(path.join(dir, 'asks.json'), JSON.stringify(asks, null, 2), { mode: 0o600 });
+    return { exit: 0, out: waitForVote({ dir, job, cli, pollId: r.json.id, waitMs }) };
+  }
   if (cmd === 'routine') {
     const sub = args._[1];
     if (!job.principal) return fail('bot-tool routine: only in a principal\'s own 1:1 chat');
@@ -249,7 +310,7 @@ function runCommand(argv, env) {
     log({ cmd, tier });
     return { exit: 0, out: { handedOff: true, tier, note: 'Stop now: the stronger model takes over and answers.' } };
   }
-  return fail(`bot-tool: unknown command "${cmd || ''}". Commands: read, reply, react, download, send-image, send-video, propose, routine, handoff`);
+  return fail(`bot-tool: unknown command "${cmd || ''}". Commands: ask, read, reply, react, download, send-image, send-video, propose, routine, handoff`);
 }
 
 if (require.main === module) {

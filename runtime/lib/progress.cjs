@@ -39,7 +39,7 @@ function where(u) {
 const BOT_TOOL_STEPS = {
   read: 'Reading the chat', reply: 'Sending the answer', react: 'Reacting', download: 'Opening the attachment',
   handoff: 'Passing this to a stronger model', 'send-image': 'Sending a picture', 'send-video': 'Sending a video',
-  propose: 'Messaging someone for you', routine: 'Updating routines',
+  propose: 'Messaging someone for you', routine: 'Updating routines', ask: 'Waiting for your vote on the poll',
 };
 const BROWSER_STEPS = {
   read: 'Reading the page', snapshot: 'Looking at the page', fill: 'Typing into a field', type: 'Typing into a field',
@@ -134,7 +134,7 @@ function createProgress({ job, dir, settings, cli, now = Date.now, log = () => {
     for (const l of lines.slice(toolLines)) {
       try {
         const cmd = JSON.parse(l).cmd;
-        if (/^(send-image|send-video|reply)$/.test(cmd)) buried = true;
+        if (/^(send-image|send-video|reply|ask)$/.test(cmd)) buried = true;
         if (cmd === 'reply') replied = true;
       } catch { /* skip */ }
     }

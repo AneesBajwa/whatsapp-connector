@@ -460,6 +460,8 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       ? { BOT_PROGRESS_SHOTS: JSON.stringify({ everyMs: config.progress.screenshotEverySeconds * 1000, max: config.progress.maxScreenshots, minGapMs: 3000 }) } : {};
     // Auto-approval needs the event stream: it is how the runtime sees the job read the web (web.json).
     jobFile.approvals = { auto: config.approvals.mode === 'auto' && principalDm && isPrompt && !request.forwarded && stream };
+    // bot-tool ask: a poll in the chat the principal is in right now.
+    jobFile.canAsk = principalDm && isPrompt;
     fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(jobFile, null, 2), { mode: 0o600 });
     const instructionsFile = path.join(dir, 'instructions.md');
     let noBrowserWhy = null;
@@ -498,7 +500,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     fs.writeFileSync(instructionsFile, renderInstructions({
       assistant: connectorConfig.assistantName, tier, siblings: siblingNames, transcripts, unheard,
       canHandOff: (primary.hops || 0) < config.maxHandoffs, memoryDir, notes: extra.notes,
-      routine: primary.kind === 'routine', principal: !!extra.principal, browser: browserMode, noBrowserWhy,
+      routine: primary.kind === 'routine', principal: !!extra.principal, browser: browserMode, noBrowserWhy, canAsk: jobFile.canAsk,
     }) + liveNote, { mode: 0o600 });
     const prompt = 'A new WhatsApp request is in request.md in your working folder. Handle it as your instructions say, using the job tool.';
     const args = claudeArgs({ tier, model: config.claude.models[tier], prompt, instructionsFile, addDirs: [memoryDir], mcpConfigFile: browser, chrome: browserMode === 'chrome', stream });

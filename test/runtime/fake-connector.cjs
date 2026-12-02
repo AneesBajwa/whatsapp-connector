@@ -4,7 +4,8 @@
  * Stands in for bin/whatsapp-cli.cjs in runtime tests. Records each call to
  * $FAKE_CONNECTOR_LOG and answers like the connector: a reply or a ✅ marks the
  * request file answered (as the connector does). $FAKE_CONNECTOR_FAIL=<command>
- * makes that command fail.
+ * makes that command fail. $FAKE_CONNECTOR_VOTE=<option> makes `read` return every poll sent
+ * so far with one vote on that option.
  */
 
 const fs = require('fs');
@@ -38,6 +39,13 @@ function markAnswered(id, status = 'answered') {
 const out = (o) => { process.stdout.write(`${JSON.stringify(o)}\n`); process.exit(0); };
 if (cmd === 'reply') { markAnswered(args.id); out({ replied: true, jid: args.jid, promptId: args.id, id: `R${Date.now()}`, text: `Bot: ${entry.text || ''}`, reaction: '✅' }); }
 if (cmd === 'react') { if (args.emoji === '✅') markAnswered(args.id); if (args.emoji === '⏳') markAnswered(args.id, 'in_progress'); out({ reacted: true, jid: args.jid, id: args.id, emoji: args.emoji }); }
+if (cmd === 'read' && process.env.FAKE_CONNECTOR_VOTE !== undefined) {
+  // Every poll sent so far (notify --poll-file), with one vote on the option named in FAKE_CONNECTOR_VOTE ('' = none).
+  const sent = fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l, i) => ({ ...JSON.parse(l), n: i + 1 }));
+  const vote = process.env.FAKE_CONNECTOR_VOTE;
+  const messages = sent.filter((e) => e.cmd === 'notify' && e.poll).map((e) => ({ id: `N${e.n}`, poll: { question: e.poll.question, options: e.poll.options.map((name) => ({ name, votes: name === vote ? 1 : 0 })) } }));
+  out({ jid: args.jid, messages, count: messages.length });
+}
 if (cmd === 'read') {
   const f = process.env.FAKE_CONNECTOR_READ;
   out(f && fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : { jid: args.jid, messages: [], count: 0 });
