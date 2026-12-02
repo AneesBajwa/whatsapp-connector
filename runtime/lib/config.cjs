@@ -52,6 +52,9 @@ const DEFAULTS = {
   steer: true,
   // A 1:1 message starting "+ " or "new task:" runs as a task of its own, beside the one already working.
   parallel: true,
+  // Chrome mode: a view-only live link to a browser run's tab, in its status line (principal's own chat).
+  // Served only on this Mac's Tailscale address; off unless Tailscale is set up.
+  liveView: { enabled: false, port: 9355, intervalSeconds: 2 },
   // macOS: no idle sleep while the runtime runs (caffeinate -is, tied to its pid).
   keepAwake: true,
   // A message to another chat (bot-tool propose): "auto" sends it at once when the principal asked for it in
@@ -138,6 +141,9 @@ function loadRuntimeConfig(root, connector) {
   if (typeof c.heldSignal !== 'boolean') throw new Error('runtime-config.json: "heldSignal" must be true or false');
   if (typeof c.steer !== 'boolean') throw new Error('runtime-config.json: "steer" must be true or false');
   if (typeof c.parallel !== 'boolean') throw new Error('runtime-config.json: "parallel" must be true or false');
+  if (!isObj(c.liveView) || typeof c.liveView.enabled !== 'boolean') throw new Error('runtime-config.json: "liveView.enabled" must be true or false');
+  posInt(c.liveView.port, 'liveView.port');
+  posInt(c.liveView.intervalSeconds, 'liveView.intervalSeconds');
   if (typeof c.keepAwake !== 'boolean') throw new Error('runtime-config.json: "keepAwake" must be true or false');
   if (!isObj(c.approvals) || !['auto', 'always'].includes(c.approvals.mode)) throw new Error('runtime-config.json: "approvals.mode" must be "auto" or "always"');
   const ck = c.approvals.check;

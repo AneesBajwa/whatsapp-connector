@@ -433,3 +433,17 @@ test('chrome.cjs: cleanupRun never closes a tab of another run, and leaves a new
   assert.deepEqual(r.closed, ['MINE']);
   assert.deepEqual((await chrome.pageTargets()).map((t) => t.id), ['KEEPER', 'THEIRS', 'BLANK']);
 }));
+
+test('chrome mode: a principal\'s own browser run gets a live-view link, closed when the run ends; members and groups get none', () => withKit({ runtime: { browser: CHROME({ who: 'everyone' }), steer: true, progress: { enabled: true, firstAfterSeconds: 1, intervalSeconds: 5, screenshots: true, screenshotEverySeconds: 10, maxScreenshots: 30 } }, script: { runs: [REPLY] } }, async (kit) => {
+  const opened = [];
+  const closed = [];
+  const liveView = { open: (dir) => { opened.push(dir); return { token: `tk${opened.length}`, url: `http://100.1.2.3:9355/v/tk${opened.length}` }; }, close: (t) => closed.push(t) };
+  const e = kit.engine({}, { chrome: fakeChromeApi(), liveView });
+  enqueue(kit, kit.request({ chat: MIKE, id: 'L1', text: 'check https://example.com/order/123' }));
+  enqueue(kit, kit.request({ chat: SARA, id: 'L2', text: 'check https://example.com/rates', from: SARA_FROM }));
+  kit.advance(10000);
+  await drain(kit, e);
+  assert.equal(opened.length, 1, 'only the principal\'s own chat');
+  assert.match(path.basename(opened[0]), /__L1-/);
+  assert.deepEqual(closed, ['tk1']);
+}));

@@ -11,7 +11,9 @@
  *   - page screenshots the browser proxy wrote to <job>/progress.jsonl (chrome
  *     mode, a principal's own 1:1 chat only), sent as they come;
  *   - at the end, the last status line becomes "Finished in m:ss" (or
- *     "Stopped ...").
+ *     "Stopped ...");
+ *   - with a live view (lib/liveview.cjs), a "Watch live" link under the
+ *     steps while the run works (the final line drops it: the link has ended).
  *
  * Best effort throughout: a failed progress message never affects the run.
  * Text typed into web pages is never shown.
@@ -90,7 +92,7 @@ function stepsOf(ev) {
  * @param {object} o.settings  config.progress
  * @param {function} o.cli     connector argv -> Promise<{ code, json }>
  */
-function createProgress({ job, dir, settings, cli, now = Date.now, log = () => {}, shots = false }) {
+function createProgress({ job, dir, settings, cli, now = Date.now, log = () => {}, shots = false, view = null }) {
   const started = now();
   const steps = [];
   let total = 0;
@@ -124,7 +126,7 @@ function createProgress({ job, dir, settings, cli, now = Date.now, log = () => {
 
   function render(final = null) {
     if (final) return `${final} in ${mmss(now() - started)}${total ? ` · ${total} step${total === 1 ? '' : 's'}` : ''}`;
-    return [`⏳ Working… ${mmss(now() - started)}`, ...steps.map((s) => `• ${s}`)].join('\n');
+    return [`⏳ Working… ${mmss(now() - started)}`, ...steps.map((s) => `• ${s}`), ...(view ? [`👁 Watch live: ${view}`] : [])].join('\n');
   }
 
   /** Anything the model posted itself (a picture, a kept-open reply) sits below the status line. */

@@ -54,7 +54,14 @@ async function main() {
   const paths = runtimePaths(root);
   ensureDir(paths.queue);
   const extras = createExtras({ root, config, connectorConfig, log });
-  const engine = createEngine({ root, config, connectorConfig, log, hooks: extras.hooks, chrome });
+  let liveView = null;
+  if (chrome && config.liveView.enabled) {
+    const { createLiveView } = require('../lib/liveview.cjs');
+    liveView = createLiveView({ settings: config.liveView, chromePort: config.browser.chrome.port, log });
+    const r = await liveView.start();
+    log(r.ok ? `live view: ${r.url} (tailnet only)` : `live view off: ${r.why}`);
+  }
+  const engine = createEngine({ root, config, connectorConfig, log, hooks: extras.hooks, chrome, liveView });
   let keepTimer = null;
   if (chrome) {
     chrome.sweepSessions().then((s) => { if (s.length) log(`chrome: ended ${s.length} leftover session(s)`); }).catch((e) => log(`chrome sweep: ${e.message}`));
@@ -118,6 +125,7 @@ async function main() {
     log(`stopping (${sig}); waiting for ${engine.running()} run(s)`);
     clearInterval(timer);
     if (keepTimer) clearInterval(keepTimer);
+    if (liveView) liveView.stop();
     if (watcher) watcher.close();
     const grace = setTimeout(() => process.exit(0), 60000);
     await engine.idle();

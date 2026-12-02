@@ -52,7 +52,7 @@ function readJson(file, fallback) {
 
 function stamp(ms) { return new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z'); }
 
-function createEngine({ root, config, connectorConfig, now = Date.now, log = () => {}, hooks = {}, chrome = null }) {
+function createEngine({ root, config, connectorConfig, now = Date.now, log = () => {}, hooks = {}, chrome = null, liveView = null }) {
   const paths = runtimePaths(root);
   const chromeMode = config.browser.enabled && config.browser.mode === 'chrome';
   // The bot's real Chrome (runtime/lib/chrome.cjs); tests inject a fake.
@@ -547,7 +547,8 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     const args = claudeArgs({ tier, model: config.claude.models[tier], prompt, instructionsFile, addDirs: [memoryDir], mcpConfigFile: browser, chrome: browserMode === 'chrome', stream });
     const env = { ...process.env, BOT_JOB_DIR: dir, PATH: `${path.dirname(process.execPath)}:${process.env.PATH || ''}` };
     const control = {};
-    const progress = showProgress ? createProgress({ job: primary, dir, settings: config.progress, cli, log, shots }) : null;
+    const view = shots && liveView ? liveView.open(dir) : null; // same chats as the screenshots
+    const progress = showProgress ? createProgress({ job: primary, dir, settings: config.progress, cli, log, shots, view: view && view.url }) : null;
     const run = { primary, dir, control, progress, steers: [], stopJob: null, nextSteer: 0, pending: [], closed: false, taken: new Set() };
     extraKeys.set(primary.key, run.taken);
     if (steerable && stream) active.set(primary.chat, [...(active.get(primary.chat) || []), run]);
@@ -566,6 +567,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     const steered = run.steers.map((s) => s.job);
     const finish = async (label) => { if (progress) { try { await progress.stop(label); } catch (e) { log(`progress: ${e.message}`); } } };
     if (browserMode === 'isolated') await closeBrowser();
+    if (view) liveView.close(view.token);
     if (browserMode === 'chrome') {
       try {
         // Tabs of the runs still working are never closed by this one.
