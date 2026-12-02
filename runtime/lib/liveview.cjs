@@ -21,6 +21,8 @@ const http = require('http');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 
+// A body without a type (and nosniff) is a download on Chrome for iOS: probed live.
+const TEXT = { 'Content-Type': 'text/plain; charset=utf-8' };
 const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } };
 
 function cdp(wsUrl, method, params = {}, timeoutMs = 5000) {
@@ -113,9 +115,9 @@ function createLiveView({ settings, chromePort, host = undefined, linkHost = und
     const headers = { 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' };
     const m = req.method === 'GET' && /^\/v\/([0-9a-f]{32})(\/frame\.jpg)?(\?.*)?$/.exec(req.url || '');
     // A visible body on 404: a blank page would look the same as a connection that never arrived.
-    if (!m) { res.writeHead(404, headers); res.end('Live view: nothing here.'); return; }
+    if (!m) { res.writeHead(404, { ...headers, ...TEXT }); res.end('Live view: nothing here.'); return; }
     const run = runs.get(m[1]);
-    if (!run) { res.writeHead(ended.has(m[1]) ? 410 : 404, headers); res.end(ended.has(m[1]) ? 'This run has ended.' : 'Live view: nothing here.'); return; }
+    if (!run) { res.writeHead(ended.has(m[1]) ? 410 : 404, { ...headers, ...TEXT }); res.end(ended.has(m[1]) ? 'This run has ended.' : 'Live view: nothing here.'); return; }
     if (!m[2]) {
       log(`live view: page opened from ${req.socket.remoteAddress}`);
       const nonce = crypto.randomBytes(12).toString('base64');
