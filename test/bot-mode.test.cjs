@@ -206,3 +206,36 @@ test('assistantName: alerts and events are titled with it', () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------- store fields, empty prefix
+
+const { createStore } = require('../lib/message-store.cjs');
+const { hasPrefix, withPrefix } = require('../lib/prompts.cjs');
+
+test('store: an incoming forwarded message and a disappearing timer are kept without the raw message', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-store-'));
+  try {
+    const store = createStore(dir);
+    const chat = '14165550123@s.whatsapp.net';
+    store.addMessages([
+      { key: { remoteJid: chat, id: 'F1', fromMe: false }, messageTimestamp: 1767323045, message: { extendedTextMessage: { text: 'pay now', contextInfo: { isForwarded: true, forwardingScore: 1 } } } },
+      { key: { remoteJid: chat, id: 'T1', fromMe: false }, messageTimestamp: 1767323046, message: { extendedTextMessage: { text: 'hi', contextInfo: { expiration: 604800 } } } },
+      { key: { remoteJid: chat, id: 'N1', fromMe: false }, messageTimestamp: 1767323047, message: { conversation: 'plain' } },
+    ]);
+    assert.equal(store.get(chat, 'F1').forwarded, true);
+    assert.equal(store.get(chat, 'F1').raw, undefined);
+    assert.equal(store.get(chat, 'T1').expiration, 604800);
+    assert.equal('forwarded' in store.get(chat, 'N1'), false);
+    assert.equal('expiration' in store.get(chat, 'N1'), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('prefix: an empty reply prefix matches nothing and adds nothing', () => {
+  assert.equal(hasPrefix('hello', ''), false);
+  assert.equal(hasPrefix('hello', '  '), false);
+  assert.equal(withPrefix('hello', ''), 'hello');
+  assert.equal(hasPrefix('muse: hi', 'Muse: '), true);
+  assert.equal(withPrefix('hi', 'Muse: '), 'Muse: hi');
+});
