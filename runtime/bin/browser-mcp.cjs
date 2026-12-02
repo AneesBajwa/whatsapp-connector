@@ -198,7 +198,7 @@ function createShotPolicy(shots, clock = Date.now) {
 }
 
 function noteShot(jobDir, file, url) {
-  fs.appendFileSync(path.join(jobDir, 'progress.jsonl'), `${JSON.stringify({ type: 'shot', file: path.relative(jobDir, file), url, at: new Date().toISOString() })}\n`, { mode: 0o600 });
+  fs.appendFileSync(path.join(process.env.BOT_CONTROL_DIR || jobDir, 'progress.jsonl'), `${JSON.stringify({ type: 'shot', file: path.relative(jobDir, file), url, at: new Date().toISOString() })}\n`, { mode: 0o600 });
 }
 
 /** True for a page the bot may not read: one served by this machine or the local network. */

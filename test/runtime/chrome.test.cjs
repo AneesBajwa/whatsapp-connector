@@ -447,3 +447,26 @@ test('chrome mode: a principal\'s own browser run gets a live-view link, closed 
   assert.match(path.basename(opened[0]), /__L1-/);
   assert.deepEqual(closed, ['tk1']);
 }));
+
+test('a Stop that lands while a run is closing: a run that answered stays answered; one that was handing off is stopped, not requeued', () => withKit({
+  runtime: { browser: CHROME({ who: 'everyone' }) },
+  script: { runs: [{ steps: [{ write: { 'a.txt': 'Here it is.' } }, { tool: ['reply', '--text-file', 'a.txt'] }] }, { steps: [{ tool: ['handoff', '--tier', 'opus', '--why', 'more'] }] }, REPLY] },
+}, async (kit) => {
+  const api = fakeChromeApi();
+  let e;
+  api.cleanupRun = async () => { for (const k of [...(kit.__keys || [])]) e.stop(k); return { closed: [] }; }; // the vote lands mid-close
+  e = kit.engine({}, { chrome: api });
+  kit.__keys = ['14165550123_s.whatsapp.net__L1'];
+  enqueue(kit, kit.request({ chat: MIKE, id: 'L1', text: 'check https://example.com/a' }));
+  kit.advance(10000);
+  await drain(kit, e);
+  assert.equal(kit.runs().at(-1).outcome, 'answered', 'its answer stands');
+  kit.__keys = ['14165550123_s.whatsapp.net__L2'];
+  enqueue(kit, kit.request({ chat: MIKE, id: 'L2', text: 'check https://example.com/b' }));
+  kit.advance(10000);
+  await drain(kit, e);
+  assert.equal(kit.runs().at(-1).outcome, 'stopped');
+  assert.equal(kit.claudeCalls().length, 2, 'the hand-off was not run');
+  assert.equal(kit.connectorCalls().find((c) => c.cmd === 'reply' && c.args.id === 'L2').text, 'Stopped, as you asked.');
+  assert.equal(kit.queued().length, 0);
+}));

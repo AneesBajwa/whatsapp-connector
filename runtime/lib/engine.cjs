@@ -750,7 +750,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     }
     const env = { ...process.env, BOT_JOB_DIR: dir, BOT_CONTROL_DIR: controlOf(dir), BOT_JOB_KEY: sealKey, PATH: `${path.dirname(process.execPath)}:${process.env.PATH || ''}`, ...(canHandOver ? { BOT_VIEW_URL: view.url } : {}) };
     const control = {};
-    const progress = showProgress ? createProgress({ job: primary, dir, settings: config.progress, cli, log, shots, view: view && view.url }) : null;
+    const progress = showProgress ? createProgress({ job: primary, dir, control: controlOf(dir), settings: config.progress, cli, log, shots, view: view && view.url }) : null;
     const run = { primary, dir, jobFile, sealKey, control, progress, steers: [], stopJob: null, nextSteer: 0, pending: [], closed: false, taken: new Set() };
     extraKeys.set(primary.key, run.taken);
     allRuns.set(primary.key, { primary, startedAt: now(), label: primary.retry ? `(again) ${labelOf(request)}` : labelOf(request), run });
@@ -821,7 +821,8 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     const status = primary.kind === 'routine' ? null : requestStatus(primary.requestFile);
     const base = { key: primary.key, tier, why, ms: r.ms, code: r.code, timedOut: r.timedOut, cost: r.result && r.result.total_cost_usd, ...(steered.length ? { steers: steered.length } : {}) };
 
-    if (!run.stopJob && stopPending.delete(primary.key)) run.stopJob = primary; // stopped while this run was ending
+    // Stopped while this run was ending: only if it had not answered (an answer, its proposal and routines stand).
+    if (stopPending.delete(primary.key) && !run.stopJob && !replies.length && !reacted) run.stopJob = primary;
     if (run.stopJob) {
       await finish('⏹ Stopped');
       if (WAITING.has(status)) await replyFixed(primary, config.stoppedText, dir);

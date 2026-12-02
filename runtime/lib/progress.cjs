@@ -95,7 +95,7 @@ function stepsOf(ev) {
  * @param {object} o.settings  config.progress
  * @param {function} o.cli     connector argv -> Promise<{ code, json }>
  */
-function createProgress({ job, dir, settings, cli, now = Date.now, log = () => {}, shots = false, view = null }) {
+function createProgress({ job, dir, control = null, settings, cli, now = Date.now, log = () => {}, shots = false, view = null }) {
   const started = now();
   const steps = [];
   let total = 0;
@@ -167,7 +167,7 @@ function createProgress({ job, dir, settings, cli, now = Date.now, log = () => {
   function relayShots() {
     if (!shots) return;
     let body;
-    try { body = fs.readFileSync(path.join(dir, 'progress.jsonl'), 'utf8'); } catch { return; }
+    try { body = fs.readFileSync(path.join(control || dir, 'progress.jsonl'), 'utf8'); } catch { return; } // written by the proxy, not the run
     const fresh = body.slice(shotOffset);
     const cut = fresh.lastIndexOf('\n');
     if (cut < 0) return;
