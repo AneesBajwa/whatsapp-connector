@@ -13,9 +13,9 @@ A small Node.js connector that links one WhatsApp account (as a linked device, u
 4. The assistant answers with `whatsapp-cli reply`. The answer is posted as `Muse: …`, quoting the prompt, and the prompt gets ✅.
 5. With no answer in time, the prompt shows ⌛ and a health alert is written.
 
-In bot mode, steps 1 and 4 change as described under [Bot mode](#bot-mode).
-
 Only the owner's own messages count. Messages from anyone else, forwarded messages, status updates, channels and broadcast lists never trigger it. A message the owner edits to add `@agent` (fixing an `@agnet` typo) counts too.
+
+In bot mode, steps 1 and 4 change as described under [Bot mode](#bot-mode).
 
 ## Safety rules built in
 
@@ -130,7 +130,7 @@ The full usage is at the top of `bin/whatsapp-cli.cjs`. The main commands are `s
 npm test
 ```
 
-About 303 offline tests, taking around 6 minutes (one needs root and is skipped otherwise). They use temporary folders and a stubbed WhatsApp server (`test/helpers/baileys-stub.cjs`), plus Baileys' real crypto for poll votes. They never connect to WhatsApp and never touch `auth/`.
+About 304 offline tests, taking around 6 minutes (one needs root and is skipped otherwise). They use temporary folders and a stubbed WhatsApp server (`test/helpers/baileys-stub.cjs`), plus Baileys' real crypto for poll votes. They never connect to WhatsApp and never touch `auth/`.
 
 ## Runtime files (all git-ignored)
 
