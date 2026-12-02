@@ -21,7 +21,7 @@ test('live view: the page and frames of the run\'s own tab, nothing else; the li
     const s = await lv.start();
     assert.ok(s.ok, s.why);
     const v = lv.open(dir);
-    assert.match(v.url, /^http:\/\/127\.0\.0\.1:\d+\/v\/[0-9a-f]{48}$/);
+    assert.match(v.url, /^http:\/\/127\.0\.0\.1:\d+\/v\/[0-9a-f]{32}$/);
     const page = await fetch(v.url);
     assert.equal(page.status, 200);
     assert.match(page.headers.get('content-security-policy'), /default-src 'none'.*script-src 'nonce-/);
@@ -37,7 +37,7 @@ test('live view: the page and frames of the run\'s own tab, nothing else; the li
     assert.equal((await fetch(`${v.url}/frame.jpg?2`)).status, 200);
     assert.equal(asked.length, 1, 'frames are cached for half the interval');
     const base = v.url.replace(/\/v\/.*/, '');
-    assert.equal((await fetch(`${base}/v/${'0'.repeat(48)}`)).status, 404, 'unknown token');
+    assert.equal((await fetch(`${base}/v/${'0'.repeat(32)}`)).status, 404, 'unknown token');
     assert.equal((await fetch(`${base}/`)).status, 404);
     assert.equal((await fetch(v.url, { method: 'POST' })).status, 404, 'GET only');
     lv.close(v.token);
@@ -68,7 +68,7 @@ test('progress: the status line carries the live link while the run works; the f
     t = 65000;
     await pr.stop();
     const texts = sent.map((a) => a[a.indexOf('--text') + 1]);
-    assert.match(texts[0], /• Opening example\.com\n👁 Watch live: http:\/\/100\.1\.2\.3:9355\/v\/abc$/);
+    assert.match(texts[0], /• Opening example\.com\n\n👁 Watch live:\nhttp:\/\/100\.1\.2\.3:9355\/v\/abc$/);
     assert.doesNotMatch(texts.at(-1), /Watch live/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
@@ -81,6 +81,6 @@ test('progress: with a live view the first status line (with the link) goes out 
   try {
     pr.start();
     await new Promise((r) => setTimeout(r, 1700));
-    assert.match(sent[0][sent[0].indexOf('--text') + 1], /Watch live: http:\/\/100\.1\.2\.3:9355\/v\/abc/);
+    assert.match(sent[0][sent[0].indexOf('--text') + 1], /Watch live:\nhttp:\/\/100\.1\.2\.3:9355\/v\/abc/);
   } finally { await pr.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

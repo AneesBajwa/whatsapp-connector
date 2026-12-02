@@ -128,7 +128,7 @@ function createProgress({ job, dir, settings, cli, now = Date.now, log = () => {
 
   function render(final = null) {
     if (final) return `${final} in ${mmss(now() - started)}${total ? ` · ${total} step${total === 1 ? '' : 's'}` : ''}`;
-    return [`⏳ Working… ${mmss(now() - started)}`, ...steps.map((s) => `• ${s}`), ...(view ? [`👁 Watch live: ${view}`] : [])].join('\n');
+    return [`⏳ Working… ${mmss(now() - started)}`, ...steps.map((s) => `• ${s}`), ...(view ? ['', `👁 Watch live:\n${view}`] : [])].join('\n');
   }
 
   /** Anything the model posted itself (a picture, a kept-open reply) sits below the status line. */

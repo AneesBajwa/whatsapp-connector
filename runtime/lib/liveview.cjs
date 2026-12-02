@@ -45,6 +45,19 @@ function tailscaleIp() {
   return null;
 }
 
+/** This Mac's MagicDNS name (machine.tailnet.ts.net), or null. WhatsApp makes a tappable link of a name, not of a bare 100.x address. */
+function tailscaleName() {
+  for (const bin of ['tailscale', '/usr/local/bin/tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale']) {
+    try {
+      const d = JSON.parse(execFileSync(bin, ['status', '--json'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }));
+      if (d.CurrentTailnet && d.CurrentTailnet.MagicDNSEnabled === false) return null;
+      const name = String((d.Self && d.Self.DNSName) || '').replace(/\.$/, '');
+      return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(name) ? name.toLowerCase() : null;
+    } catch { /* next */ }
+  }
+  return null;
+}
+
 const PAGE = (nonce, everyMs) => `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Live view</title>
 <style>body{margin:0;background:#111;color:#ddd;font:14px -apple-system,system-ui,sans-serif}img{display:block;width:100%;height:auto}#s{padding:8px 12px}</style></head>
 <body><div id="s">Connecting…</div><img id="f" alt="">
@@ -77,7 +90,7 @@ async function captureTab(chromePort, id) {
   return { jpg: Buffer.from(r.data, 'base64'), page };
 }
 
-function createLiveView({ settings, chromePort, host = undefined, log = () => {}, capture = captureTab }) {
+function createLiveView({ settings, chromePort, host = undefined, linkHost = undefined, log = () => {}, capture = captureTab }) {
   const runs = new Map(); // token -> { dir, ended, last: { at, jpg, page } }
   const ended = new Set();
   let server = null;
@@ -98,7 +111,7 @@ function createLiveView({ settings, chromePort, host = undefined, log = () => {}
 
   async function handle(req, res) {
     const headers = { 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' };
-    const m = req.method === 'GET' && /^\/v\/([0-9a-f]{48})(\/frame\.jpg)?(\?.*)?$/.exec(req.url || '');
+    const m = req.method === 'GET' && /^\/v\/([0-9a-f]{32})(\/frame\.jpg)?(\?.*)?$/.exec(req.url || '');
     if (!m) { res.writeHead(404, headers); res.end(); return; }
     const run = runs.get(m[1]);
     if (!run) { res.writeHead(ended.has(m[1]) ? 410 : 404, headers); res.end(ended.has(m[1]) ? 'This run has ended.' : ''); return; }
@@ -119,18 +132,20 @@ function createLiveView({ settings, chromePort, host = undefined, log = () => {}
     start() {
       if (!settings.enabled) return Promise.resolve({ ok: false, why: 'liveView is off' });
       const addr = host === undefined ? tailscaleIp() : host;
+      // Links use the MagicDNS name when there is one (it resolves to the same 100.x address on the tailnet).
+      const name = linkHost === undefined ? (host === undefined ? tailscaleName() : null) : linkHost;
       if (!addr) return Promise.resolve({ ok: false, why: 'no Tailscale address (is Tailscale running?)' });
       return new Promise((resolve) => {
         server = http.createServer((req, res) => { handle(req, res).catch(() => { try { res.writeHead(500); res.end(); } catch { /* sent */ } }); });
         server.on('error', (e) => { log(`live view: ${e.message}`); server = null; base = null; resolve({ ok: false, why: e.message }); });
-        server.listen(settings.port, addr, () => { base = `http://${addr}:${server.address().port}`; resolve({ ok: true, url: base }); });
+        server.listen(settings.port, addr, () => { base = `http://${name || addr}:${server.address().port}`; resolve({ ok: true, url: base }); });
       });
     },
     stop() { if (server) server.close(); server = null; base = null; },
     /** A link for one run (its job folder), or null when the view is not up. */
     open(dir) {
       if (!base) return null;
-      const token = crypto.randomBytes(24).toString('hex');
+      const token = crypto.randomBytes(16).toString('hex');
       runs.set(token, { dir, last: null });
       return { token, url: `${base}/v/${token}` };
     },
@@ -145,4 +160,4 @@ function createLiveView({ settings, chromePort, host = undefined, log = () => {}
   };
 }
 
-module.exports = { createLiveView, tailscaleIp };
+module.exports = { createLiveView, tailscaleIp, tailscaleName };
