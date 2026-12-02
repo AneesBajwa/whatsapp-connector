@@ -40,6 +40,7 @@
  *   node whatsapp-cli.cjs send --jid <jid> --text "..."
  *   node whatsapp-cli.cjs send --jid <jid> --file newsletter.pdf [--caption "..."]
  *   node whatsapp-cli.cjs notify --jid <principal> (--text "..." | --text-file <path> | --poll-file <json>)   (bot mode: the assistant starts a message to a principal; exit 4 in quiet hours)
+ *   node whatsapp-cli.cjs typing --jid <chat> --id <prompt id> [--stop]   (bot mode: "typing..." in a chat with an open prompt; through a running listener only, exit 5 without one)
  *   node whatsapp-cli.cjs send --jid <jid> --file clip.mp4 --video [--caption "..."]   (a playable video; without --video an .mp4 goes as a file)
  *   node whatsapp-cli.cjs edit --jid <jid> --id <message-id> (--text "..." | --text-file <path>)
  *   node whatsapp-cli.cjs delete --jid <jid> --id <message-id>
@@ -86,7 +87,7 @@ const { createDelivery, ledgerSummary, ledgerReport } = require('../lib/delivery
 const { onCreated } = require('../lib/request-files.cjs');
 
 const ROOT = path.join(__dirname, '..');
-const COMMANDS = ['status', 'pair', 'pair-qr', 'sync', 'chats', 'read', 'search', 'download', 'send', 'edit', 'delete', 'react', 'reply', 'escalate', 'watchlist', 'delivery', 'notify'];
+const COMMANDS = ['status', 'pair', 'pair-qr', 'sync', 'chats', 'read', 'search', 'download', 'send', 'edit', 'delete', 'react', 'reply', 'escalate', 'watchlist', 'delivery', 'notify', 'typing'];
 const DEFAULT_LOCK_WAIT_S = 120;
 const DEFAULT_SYNC_WAIT_S = 45;
 
@@ -209,7 +210,7 @@ async function main() {
   const args = parseArgs(argv);
   const command = args._[0];
   if (!command || !COMMANDS.includes(command)) {
-    console.error(`Usage: whatsapp-cli.cjs <${COMMANDS.join('|')}> [--jid <jid>] [--days N] [--limit N] [--phone <digits>] [--text "..."] [--file <path>] [--caption "..."] [--id <message-id>] [--out <path>] [--cached] [--no-backfill] [--backfill-wait <s>] [--emoji <emoji>] [--participant <jid>] [--keep-open] [--video] [--poll-file <json>] [--after-escalation] [--lock-wait <s>] [--sync-wait <s>]`);
+    console.error(`Usage: whatsapp-cli.cjs <${COMMANDS.join('|')}> [--jid <jid>] [--days N] [--limit N] [--phone <digits>] [--text "..."] [--file <path>] [--caption "..."] [--id <message-id>] [--out <path>] [--cached] [--no-backfill] [--backfill-wait <s>] [--emoji <emoji>] [--participant <jid>] [--keep-open] [--video] [--poll-file <json>] [--stop] [--after-escalation] [--lock-wait <s>] [--sync-wait <s>]`);
     process.exit(1);
   }
   const problem = validateArgs(command, args);
@@ -255,6 +256,12 @@ async function main() {
   // A running listener holds the session: hand the command to it.
   if (!(command === 'read' && args.cached)) {
     let reply = await ipc.request(paths.socket, { argv, cwd: process.cwd() });
+    // A typing indicator is only worth sending over the live session: never
+    // revive a listener or log in just for it.
+    if (!reply && command === 'typing') {
+      console.error('typing: the listener is not running');
+      process.exit(5);
+    }
     if (!reply && command !== 'pair' && command !== 'pair-qr' && await reviveListener(paths)) {
       reply = await ipc.request(paths.socket, { argv, cwd: process.cwd() });
     }
@@ -366,7 +373,7 @@ async function main() {
 
     await rt.waitForOpen(90000);
     await rt.waitForSync(seconds(args.syncWait, DEFAULT_SYNC_WAIT_S) * 1000);
-    const needsState = ['react', 'reply', 'escalate', 'watchlist', 'send', 'edit', 'delete', 'notify'].includes(command);
+    const needsState = ['react', 'reply', 'escalate', 'watchlist', 'send', 'edit', 'delete', 'notify', 'typing'].includes(command);
     let config = needsState ? loadConfig(ROOT, { log }) : null;
     // status only reports the mode: a config it cannot read must not stop it reporting the connection.
     if (command === 'status') {

@@ -35,6 +35,10 @@ const DEFAULTS = {
     chrome: { port: 9340, userDataDir: null, launch: null },
   },
   transcribe: { command: null, timeoutSeconds: 120 },
+  // "typing..." in the chat while a run works on a prompt (connector `typing`, through the listener only).
+  typing: true,
+  // ⏳ on a prompt held by a Claude usage limit (once per prompt).
+  heldSignal: true,
   pendingHours: 24,
   followUpHours: 4,
 };
@@ -105,6 +109,8 @@ function loadRuntimeConfig(root, connector) {
     if (!c.transcribe.command.some((a) => a.includes('{file}'))) throw new Error('runtime-config.json: "transcribe.command" must contain "{file}" where the audio file goes');
   }
   posInt(c.transcribe.timeoutSeconds, 'transcribe.timeoutSeconds');
+  if (typeof c.typing !== 'boolean') throw new Error('runtime-config.json: "typing" must be true or false');
+  if (typeof c.heldSignal !== 'boolean') throw new Error('runtime-config.json: "heldSignal" must be true or false');
   for (const k of ['fallbackText', 'capText']) {
     if (typeof c[k] !== 'string' || !c[k].trim()) throw new Error(`runtime-config.json: "${k}" must be text`);
   }

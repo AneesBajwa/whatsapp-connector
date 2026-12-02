@@ -90,6 +90,34 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     return readRequest(job.requestFile);
   }
 
+  // A prompt still waiting for its answer: 'in_progress' is a prompt the runtime
+  // marked ⏳ while a usage limit held it (the connector then gives it longer).
+  const WAITING = new Set(['pending', 'in_progress']);
+
+  /**
+   * While a usage limit holds everything, mark each waiting prompt ⏳ once, so
+   * the sender knows it is not lost (and the connector waits longer before
+   * expiring it). Routines and watch requests get nothing.
+   */
+  let signalling = null;
+  function signalHeld() {
+    if (!config.heldSignal) return Promise.resolve();
+    if (!signalling) signalling = signalEach().catch((e) => log(`⏳: ${e.message}`)).finally(() => { signalling = null; });
+    return signalling;
+  }
+  async function signalEach() {
+    {
+      for (const j of queue.list()) {
+        if (j.kind !== 'prompt' || j.signalled || inFlight.has(j.key)) continue;
+        if (requestStatus(j.requestFile) !== 'pending') continue;
+        const r = await cli(['react', '--jid', j.chat, '--id', j.promptId, '--emoji', '⏳']);
+        if (r.code !== 0) { log(`⏳ for ${j.key}: ${(r.stderr || '').trim()}`); continue; }
+        const cur = queue.list().find((x) => x.key === j.key);
+        if (cur) queue.save({ ...cur, signalled: true });
+      }
+    }
+  }
+
   function held() {
     if (fs.existsSync(paths.stop)) return 'stopped';
     const until = state().backoffUntil || 0;
@@ -99,7 +127,9 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
 
   /** Choose what to start now. Returns the batches started. */
   function tick() {
-    if (held()) return [];
+    const h = held();
+    if (h === 'usage-limit') signalHeld();
+    if (h) return [];
     const started = [];
     const jobs = queue.list().filter((j) => !inFlight.has(j.key));
     const byChat = new Map();
@@ -117,7 +147,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       const live = [];
       for (const j of ready) {
         const status = j.kind === 'prompt' ? requestStatus(j.requestFile) : 'pending';
-        if (status !== 'pending') {
+        if (!WAITING.has(status)) {
           queue.remove(j.key);
           logRun({ key: j.key, outcome: 'dropped', status });
         } else live.push(j);
@@ -176,6 +206,32 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     if (who === 'everyone') return true;
     const principal = / \(allowed sender, principal\)/.test((request && request.from) || '');
     return principal && (who === 'principals' || !isGroup(job.chat));
+  }
+
+  /**
+   * "typing..." in the chat while a run works on a prompt: now and every 20 s
+   * (WhatsApp drops it after about 25 s). Best effort: the first failure (no
+   * listener, say) ends it for this run. Returns stop().
+   */
+  function startTyping(job) {
+    if (!config.typing || job.kind !== 'prompt' || !job.promptId) return async () => {};
+    let alive = true;
+    let busy = null;
+    const args = ['typing', '--jid', job.chat, '--id', job.promptId];
+    const ping = () => {
+      if (!alive || busy) return;
+      busy = cli(args).then((r) => { if (r.code !== 0) alive = false; }, () => { alive = false; }).finally(() => { busy = null; });
+    };
+    ping();
+    const timer = setInterval(ping, 20000);
+    if (timer.unref) timer.unref();
+    return async () => {
+      clearInterval(timer);
+      if (busy) await busy;
+      const was = alive;
+      alive = false;
+      if (was) await cli([...args, '--stop']).catch(() => {});
+    };
   }
 
   function usesBrowser(job) {
@@ -314,6 +370,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     }
     if (session) {
       jobFile.browser = { mode: 'chrome', session, port: config.browser.chrome.port };
+      jobFile.browserCommand = config.browser.command; // bot-tool's `recording` drives the same session
       fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(jobFile, null, 2), { mode: 0o600 });
     }
     fs.writeFileSync(instructionsFile, renderInstructions({
@@ -324,7 +381,9 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     const prompt = 'A new WhatsApp request is in request.md in your working folder. Handle it as your instructions say, using the job tool.';
     const args = claudeArgs({ tier, model: config.claude.models[tier], prompt, instructionsFile, addDirs: [memoryDir], mcpConfigFile: browser, chrome: browserMode === 'chrome' });
     const env = { ...process.env, BOT_JOB_DIR: dir, PATH: `${path.dirname(process.execPath)}:${process.env.PATH || ''}` };
+    const stopTyping = startTyping(primary);
     const r = await runClaude({ command: config.claude.command, args, cwd: dir, env, timeoutMs: config.runTimeoutSeconds * 1000 });
+    await stopTyping();
     if (browserMode === 'isolated') await closeBrowser();
     if (browserMode === 'chrome') {
       try {
@@ -347,13 +406,13 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       logRun({ ...base, outcome: 'usage-limit' });
       return;
     }
-    if (handoff && !replies.length && (status === 'pending' || primary.kind === 'routine')) {
+    if (handoff && !replies.length && (WAITING.has(status) || primary.kind === 'routine')) {
       const next = { ...primary, tier: handoff.tier, hops: (primary.hops || 0) + 1, batchKeys: siblings.map((s) => s.key), handoffWhy: handoff.why };
       queue.save(next);
       logRun({ ...base, outcome: 'handed-off', to: handoff.tier });
       return;
     }
-    if (replies.length || reacted || (status && status !== 'pending')) {
+    if (replies.length || reacted || (status && !WAITING.has(status))) {
       if (replies.length) {
         for (const s of siblings) await cli(['react', '--jid', s.chat, '--id', s.promptId, '--emoji', '✅']);
       }
@@ -373,7 +432,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
 
   /** Wait for every run in progress. */
   async function idle() {
-    while (running.size) await Promise.all([...running.values()]);
+    while (running.size || signalling) await Promise.all([...running.values(), signalling]);
   }
 
   return { tick, idle, held, usage, running: () => running.size, paths, chrome: browserChrome };

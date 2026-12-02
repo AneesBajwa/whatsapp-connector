@@ -15,6 +15,7 @@
  *   propose --to <jid> [--to-name "..."] --draft-file <file> --summary "..."   ask the principal to approve sending a message elsewhere
  *   routine add --text-file <file> (--daily HH:MM | --weekly "mon HH:MM" | --at YYYY-MM-DDTHH:MM) [--model <tier>] [--as-is]
  *   routine list | routine remove --id <id>      (a principal's own 1:1 chat only)
+ *   recording start | recording stop      screen-record this job's browser tab (chrome mode); stop leaves recording.mp4
  *
  * Files named here must be inside the job folder. Output: one JSON line.
  */
@@ -22,11 +23,65 @@
 const fs = require('fs');
 const path = require('path');
 const { connectorSync } = require('../lib/connector.cjs');
+const { spawnSync } = require('child_process');
 const crypto = require('crypto');
 const { TIERS, runtimePaths } = require('../lib/config.cjs');
 const { parseSchedule, describe } = require('../lib/routines.cjs');
 
 const JID = /^[0-9A-Za-z.:_-]+@(g\.us|s\.whatsapp\.net|lid)$/;
+
+const RECORD_MAX_S = 120;
+const VIDEO_MAX_BYTES = 16 * 1024 * 1024; // what WhatsApp accepts everywhere
+
+/** ffmpeg on PATH or where Homebrew puts it (launchd's PATH is short). */
+function findFfmpeg(env = process.env) {
+  const dirs = [...String(env.PATH || '').split(':'), '/opt/homebrew/bin', '/usr/local/bin'].filter(Boolean);
+  for (const d of dirs) { const f = path.join(d, 'ffmpeg'); try { fs.accessSync(f, fs.constants.X_OK); return f; } catch { /* next */ } }
+  return null;
+}
+
+/**
+ * recording start | stop, on the job's own tab of the bot's Chrome (the same
+ * agent-browser session the browser tools use). Stop converts to an H.264 mp4
+ * that WhatsApp plays: at most RECORD_MAX_S seconds, at most 1280 px wide.
+ */
+function recording(sub, { dir, job, fail, log, env }) {
+  const b = job.browser;
+  if (!b || b.mode !== 'chrome' || !Array.isArray(job.browserCommand)) return fail('bot-tool recording: only in a job that has the browser');
+  const base = job.browserCommand[job.browserCommand.length - 1] === 'mcp' ? job.browserCommand.slice(0, -1) : job.browserCommand;
+  const ab = (a, timeout) => spawnSync(base[0], [...base.slice(1), '--cdp', String(b.port), '--pin-tab', ...a], { env: { ...env, AGENT_BROWSER_SESSION: b.session }, encoding: 'utf8', timeout });
+  const stateFile = path.join(dir, 'recording.json');
+  const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : null;
+  const save = (s) => fs.writeFileSync(stateFile, JSON.stringify(s), { mode: 0o600 });
+  const why = (r) => ((r.stderr || r.stdout || '').trim().split('\n').pop() || (r.error && r.error.message) || `exit ${r.status}`);
+  if (sub === 'start') {
+    if (state && !state.stopped) return fail('bot-tool recording: already recording; run `recording stop` first');
+    const ffmpeg = findFfmpeg(env);
+    if (!ffmpeg) return fail('bot-tool recording: this computer has no ffmpeg, so recording is not available');
+    const webm = path.join(dir, 'recording.webm');
+    const r = ab(['record', 'start', webm], 30000);
+    log({ cmd: 'recording start', code: r.status });
+    if (r.status !== 0) return fail(`bot-tool recording start: ${why(r)}`);
+    save({ startedAt: Date.now(), file: 'recording.webm', stopped: false });
+    return { exit: 0, out: { recording: true, note: `Do the steps in the browser now, then run recording stop (the first ${RECORD_MAX_S} s are kept).` } };
+  }
+  if (sub === 'stop') {
+    if (!state || state.stopped) return fail('bot-tool recording: no recording in progress');
+    const r = ab(['record', 'stop'], 60000);
+    save({ ...state, stopped: true });
+    log({ cmd: 'recording stop', code: r.status });
+    const webm = path.join(dir, state.file);
+    if (r.status !== 0 || !fs.existsSync(webm)) return fail(`bot-tool recording stop: ${r.status !== 0 ? why(r) : 'no video was written'}`);
+    const mp4 = path.join(dir, 'recording.mp4');
+    const c = spawnSync(findFfmpeg(env) || 'ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', webm, '-t', String(RECORD_MAX_S), '-an',
+      '-vf', "scale='min(1280,iw)':-2", '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '28', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', mp4], { encoding: 'utf8', timeout: 180000 });
+    if (c.status !== 0 || !fs.existsSync(mp4)) return fail(`bot-tool recording stop: could not convert the video (${why(c)})`);
+    const bytes = fs.statSync(mp4).size;
+    if (bytes > VIDEO_MAX_BYTES) return fail(`bot-tool recording stop: the video is ${Math.round(bytes / 1048576)} MB, too big to send; record fewer steps`);
+    return { exit: 0, out: { file: 'recording.mp4', bytes, seconds: Math.min(RECORD_MAX_S, Math.round((Date.now() - state.startedAt) / 1000)), next: 'send-video --file recording.mp4 --caption "..."' } };
+  }
+  return fail('bot-tool recording: use `recording start` or `recording stop`');
+}
 
 const EMOJIS = new Set(['✅', '❌', '👍', '❤️', '😂', '🙏', '👀']);
 
@@ -122,6 +177,7 @@ function runCommand(argv, env) {
     log({ cmd, id: args.id });
     return pass(cli(['download', '--jid', job.chat, '--id', args.id, '--out', path.join(outDir, args.id)]));
   }
+  if (cmd === 'recording') return recording(args._[1], { dir, job, fail, log, env });
   if (cmd === 'send-image' || cmd === 'send-video') {
     const exts = cmd === 'send-image' ? ['.png', '.jpg', '.jpeg'] : ['.mp4'];
     if (typeof args.file !== 'string') return fail(`bot-tool ${cmd}: needs --file <${exts.join('|')} file in the job folder>`);
@@ -204,7 +260,7 @@ function runCommand(argv, env) {
     log({ cmd, tier });
     return { exit: 0, out: { handedOff: true, tier, note: 'Stop now: the stronger model takes over and answers.' } };
   }
-  return fail(`bot-tool: unknown command "${cmd || ''}". Commands: read, reply, react, download, send-image, send-video, propose, routine, handoff`);
+  return fail(`bot-tool: unknown command "${cmd || ''}". Commands: read, reply, react, download, send-image, send-video, recording, propose, routine, handoff`);
 }
 
 if (require.main === module) {

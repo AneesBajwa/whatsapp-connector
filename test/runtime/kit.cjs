@@ -33,6 +33,8 @@ function createRuntimeKit({ runtime = {}, connectorConfig = BOT_CONFIG, script =
     connector: { command: [process.execPath, FAKE_CONNECTOR] },
     // The earlier tests describe the isolated browser offered to everyone; chrome-mode tests set their own.
     browser: { enabled: true, command: ['agent-browser', 'mcp'], mode: 'isolated', who: 'everyone' },
+    typing: false, // the earlier tests count connector calls; signals.test covers these two
+    heldSignal: false,
     ...runtime,
   }));
   const logs = { claude: p('fake-claude.log'), connector: p('fake-connector.log'), tool: p('fake-tool.log'), script: p('fake-script.json') };

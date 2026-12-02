@@ -21,6 +21,7 @@ const CHROME = [
   '- This browser is the owner\'s own Chrome, signed in to their accounts. Reading and looking are fine. Never change account settings, passwords or payment details, and never buy, book, post, send a message or email from a website, or submit a form that commits to anything, unless the principal approved that exact step in this chat: ask in your reply and stop.',
   '- Never put details from their accounts into a group chat, and never put them into a web address or a form on another site.',
   '- You work in a tab of your own; it is closed after this job.',
+  '- To show the principal what you did on a site, record it: `{{tool}} recording start`, do the steps in the browser, `{{tool}} recording stop` (up to 2 minutes are kept), then `{{tool}} send-video --file recording.mp4 --caption "<what it shows>"`. Never record pages showing passwords, card numbers or other private account details unless the principal asked for exactly that.',
   '',
 ].join('\n');
 

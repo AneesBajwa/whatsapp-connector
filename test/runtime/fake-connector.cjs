@@ -24,20 +24,20 @@ if (cmd === 'notify' && process.env.FAKE_CONNECTOR_NOTIFY_DELAY_MS) Atomics.wait
 if (cmd === 'notify' && process.env.FAKE_CONNECTOR_QUIET === '1') { process.stderr.write('notify: quiet hours (21:00-07:00); try again after 07:00\n'); process.exit(4); }
 const callNo = logFile && fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).length : 0;
 
-function markAnswered(id) {
+function markAnswered(id, status = 'answered') {
   const dir = path.join(process.env.BOT_ROOT || process.cwd(), 'requests');
   if (!fs.existsSync(dir)) return;
   for (const f of fs.readdirSync(dir)) {
     const p = path.join(dir, f);
     if (!f.endsWith('.md')) continue;
     const body = fs.readFileSync(p, 'utf8');
-    if (body.includes(`- Message ID: \`${id}\``)) fs.writeFileSync(p, body.replace(/^Status: .*$/m, 'Status: answered'));
+    if (body.includes(`- Message ID: \`${id}\``)) fs.writeFileSync(p, body.replace(/^Status: .*$/m, `Status: ${status}`));
   }
 }
 
 const out = (o) => { process.stdout.write(`${JSON.stringify(o)}\n`); process.exit(0); };
 if (cmd === 'reply') { markAnswered(args.id); out({ replied: true, jid: args.jid, promptId: args.id, id: `R${Date.now()}`, text: `Bot: ${entry.text || ''}`, reaction: '✅' }); }
-if (cmd === 'react') { if (args.emoji === '✅') markAnswered(args.id); out({ reacted: true, jid: args.jid, id: args.id, emoji: args.emoji }); }
+if (cmd === 'react') { if (args.emoji === '✅') markAnswered(args.id); if (args.emoji === '⏳') markAnswered(args.id, 'in_progress'); out({ reacted: true, jid: args.jid, id: args.id, emoji: args.emoji }); }
 if (cmd === 'read') {
   const f = process.env.FAKE_CONNECTOR_READ;
   out(f && fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : { jid: args.jid, messages: [], count: 0 });
