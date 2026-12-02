@@ -397,3 +397,25 @@ test('parallel: "stop" stops every run in the chat, with one ✅', () => withKit
   assert.deepEqual(kit.connectorCalls().filter((c) => c.cmd === 'react' && c.args.id === 'P3').map((c) => c.args.emoji), ['✅'], '"stop" gets one ✅');
   assert.equal(kit.queued().length, 0);
 }));
+
+test('shutdown: stopAll ends running runs at once; the job stays queued with its prompt unanswered, and the status line says it will start over', () => withKit({
+  runtime: LIVE,
+  script: { runs: [{ steps: [{ say: 'Working on it.' }, { sleepMs: 20000 }, { write: { 'a.txt': 'late' } }, { tool: ['reply', '--text-file', 'a.txt'] }] }] },
+}, async (kit) => {
+  enqueue(kit, kit.request({ id: 'P1', text: 'check the site' }));
+  const engine = startRun(kit);
+  await sleep(1800); // the first status line is out
+  const t = Date.now();
+  assert.equal(engine.stopAll(), 1);
+  await engine.idle();
+  assert.ok(Date.now() - t < 8000, 'ended without waiting for the run');
+  const calls = kit.connectorCalls();
+  assert.ok(!calls.some((c) => c.cmd === 'reply'), 'no reply: the prompt stays open for the rerun');
+  assert.ok(calls.some((c) => c.cmd === 'progress' && /Interrupted by a restart/.test(c.args.text || '')));
+  assert.deepEqual(kit.runs().map((r) => r.outcome), ['interrupted']);
+  const q = kit.queued();
+  assert.equal(q.length, 1);
+  assert.match(JSON.stringify(q[0]), /P1/);
+  assert.equal(q[0].attempts || 0, 0, 'queued as it was: no attempt counted');
+  assert.deepEqual(engine.tick(), [], 'no new run while stopping');
+}));

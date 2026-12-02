@@ -135,7 +135,9 @@ async function main() {
     if (liveView) liveView.stop();
     if (remote) remote.stopAll();
     if (watcher) watcher.close();
-    const grace = setTimeout(() => process.exit(0), 60000);
+    // End the runs now (launchd does not wait long): each stays queued and starts over on the next start.
+    engine.stopAll();
+    const grace = setTimeout(() => process.exit(0), 20000);
     await engine.idle();
     clearTimeout(grace);
     process.exit(0);

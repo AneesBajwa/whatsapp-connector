@@ -63,6 +63,8 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
   }) : null;
   const queue = createQueue(paths.queue);
   const running = new Map(); // job key -> promise
+  const controls = new Set(); // every run's control (stop()), for shutdown
+  let shuttingDown = false;
   // Keys of runs that have the browser. Chrome mode: up to browser.maxConcurrent, each in a tab of its own;
   // isolated mode: one (agent-browser's own profile is one session).
   const browserRuns = new Set();
@@ -259,6 +261,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
 
   /** Choose what to start now. Returns the batches started. */
   function tick() {
+    if (shuttingDown) return [];
     const h = held();
     if (h === 'usage-limit') signalHeld();
     steer(); // first: "stop" works even while runs are held
@@ -564,11 +567,13 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     extraKeys.set(primary.key, run.taken);
     if (steerable && stream) active.set(primary.chat, [...(active.get(primary.chat) || []), run]);
     if (progress) progress.start();
+    controls.add(control);
     const stopTyping = startTyping(primary);
     let r;
     try {
       r = await runClaude({ command: config.claude.command, args, cwd: dir, env, timeoutMs: config.runTimeoutSeconds * 1000, stream, prompt, onEvent: (ev) => { if (progress) progress.onEvent(ev); noteSeen(run, ev); noteWeb(dir, ev); }, control });
     } finally {
+      controls.delete(control);
       run.closed = true;
       const left = (active.get(primary.chat) || []).filter((x) => x !== run);
       if (left.length) active.set(primary.chat, left); else active.delete(primary.chat);
@@ -625,6 +630,14 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       logRun({ ...base, outcome: 'stopped' });
       return;
     }
+    if (shuttingDown && !replies.length && !reacted) {
+      // The runtime is stopping (a restart): the job stays queued and starts over on the next start, with its prompt
+      // still open. Its claude process was ended with the runtime: one left running would answer the prompt behind
+      // the new runtime's back (seen live: a rerun then could not post progress to the answered prompt).
+      await finish('↻ Interrupted by a restart; starting over');
+      logRun({ ...base, outcome: 'interrupted' });
+      return;
+    }
     if (r.usageLimited && !replies.length) {
       await finish('⏸ Paused (usage limit)');
       const s = state();
@@ -671,7 +684,14 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     while (running.size || signalling) await Promise.all([...running.values(), signalling]);
   }
 
-  return { tick, idle, held, usage, running: () => running.size, browserBusy: () => browserRuns.size > 0, paths, chrome: browserChrome };
+  /** Shutdown: end every run now (each stays queued and starts over on the next start). */
+  function stopAll() {
+    shuttingDown = true;
+    for (const c of controls) { try { if (c.stop) c.stop(); } catch { /* gone */ } }
+    return controls.size;
+  }
+
+  return { tick, idle, stopAll, held, usage, running: () => running.size, browserBusy: () => browserRuns.size > 0, paths, chrome: browserChrome };
 }
 
 module.exports = { createEngine };
