@@ -31,7 +31,8 @@ function createRuntimeKit({ runtime = {}, connectorConfig = BOT_CONFIG, script =
   fs.writeFileSync(p('runtime-config.json'), JSON.stringify({
     claude: { command: [process.execPath, FAKE_CLAUDE] },
     connector: { command: [process.execPath, FAKE_CONNECTOR] },
-    browser: { enabled: true, command: ['agent-browser', 'mcp'] },
+    // The earlier tests describe the isolated browser offered to everyone; chrome-mode tests set their own.
+    browser: { enabled: true, command: ['agent-browser', 'mcp'], mode: 'isolated', who: 'everyone' },
     ...runtime,
   }));
   const logs = { claude: p('fake-claude.log'), connector: p('fake-connector.log'), tool: p('fake-tool.log'), script: p('fake-script.json') };
@@ -63,10 +64,10 @@ function createRuntimeKit({ runtime = {}, connectorConfig = BOT_CONFIG, script =
     return { file, id, chat };
   }
 
-  function engine(hooks) {
+  function engine(hooks, extra = {}) {
     const connectorConfig2 = loadConfig(root);
     const config = loadRuntimeConfig(root, connectorConfig2);
-    return createEngine({ root, config, connectorConfig: connectorConfig2, now: () => clock, hooks });
+    return createEngine({ root, config, connectorConfig: connectorConfig2, now: () => clock, hooks, ...extra });
   }
 
   return {

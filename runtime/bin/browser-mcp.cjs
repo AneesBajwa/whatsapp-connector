@@ -15,9 +15,17 @@
  *     still link or redirect anywhere; this only screens addresses it is given;
  *   - writes screenshots only inside the job folder (BOT_JOB_DIR).
  *
+ * Chrome mode (BOT_BROWSER_CDP_PORT set): the browser is the bot's real,
+ * signed-in Chrome. Every call goes out with `--cdp <port> --pin-tab`, so the
+ * run works in a tab of its own and never in the owner's tabs; the tab tools
+ * (new/list/switch/close) and click's newTab are not offered; and every tab id
+ * a result names is recorded in <job>/browser-targets.json, so the runtime
+ * can close the run's tabs afterwards.
+ *
  * Environment (set by the runtime in the job's mcp.json):
  *   BOT_BROWSER_COMMAND  JSON argv of the real server, e.g. ["agent-browser","mcp"]
  *   BOT_JOB_DIR          the job folder
+ *   BOT_BROWSER_CDP_PORT chrome mode: the bot's Chrome debugging port
  *   AGENT_BROWSER_*      passed on to agent-browser (profile dir, session name)
  */
 
@@ -56,7 +64,15 @@ const ALLOW = {
   agent_browser_tab_close: ['tab'],
 };
 
-const allowedArgs = (name) => new Set([...(ALLOW[name] || []), ...COMMON]);
+// Chrome mode: the run stays on its own tab (tab_list would also show the owner's tab titles).
+const CHROME_HIDDEN = new Set(['agent_browser_tab_new', 'agent_browser_tab_list', 'agent_browser_tab_switch', 'agent_browser_tab_close']);
+const CHROME_HIDDEN_ARGS = { agent_browser_click: ['newTab'] };
+
+const offered = (name, opts = {}) => Object.prototype.hasOwnProperty.call(ALLOW, name) && !(opts.cdpPort && CHROME_HIDDEN.has(name));
+const allowedArgs = (name, opts = {}) => {
+  const hide = opts.cdpPort ? CHROME_HIDDEN_ARGS[name] || [] : [];
+  return new Set([...(ALLOW[name] || []), ...COMMON].filter((a) => !hide.includes(a)));
+};
 
 /** This machine and the local network: routers, NAS boxes, dev servers, cloud metadata. Never for a bot run. */
 function isLocalHost(hostname) {
@@ -81,12 +97,12 @@ function okUrl(u) {
 }
 
 /** null when the call may go through (args may be rewritten), else the reason it may not. */
-function checkCall(params, jobDir, counter) {
+function checkCall(params, jobDir, counter, opts = {}) {
   const name = params && params.name;
-  if (!Object.prototype.hasOwnProperty.call(ALLOW, name)) return `the tool ${name} is not available here`;
+  if (!offered(name, opts)) return `the tool ${name} is not available here`;
   const args = params.arguments || {};
   if (typeof args !== 'object' || Array.isArray(args)) return 'arguments must be an object';
-  const allowed = allowedArgs(name);
+  const allowed = allowedArgs(name, opts);
   for (const k of Object.keys(args)) if (!allowed.has(k)) return `the argument "${k}" is not allowed here`;
   if ('url' in args && !okUrl(args.url)) return 'only http(s) web addresses on the public internet can be opened (not this machine or the local network)';
   if (name === 'agent_browser_screenshot') {
@@ -96,12 +112,32 @@ function checkCall(params, jobDir, counter) {
     if (!p.startsWith(jobDir + path.sep)) return 'screenshots can only be saved in your working folder';
     params.arguments = { ...args, path: p };
   }
+  // Chrome mode: attach to the bot's Chrome, in the run's own tab. Added after
+  // the check, so a model-supplied extraArgs is still refused above.
+  if (opts.cdpPort) params.arguments = { ...params.arguments, extraArgs: ['--cdp', String(opts.cdpPort), '--pin-tab'] };
   return null;
 }
 
-function filterTools(result) {
-  const tools = (result.tools || []).filter((t) => Object.prototype.hasOwnProperty.call(ALLOW, t.name)).map((t) => {
-    const keep = allowedArgs(t.name);
+/** Tab ids named in a tool result (chrome mode records them for the cleanup). */
+function targetIds(result) {
+  const ids = [];
+  const d = result && result.structuredContent && result.structuredContent.response && result.structuredContent.response.data;
+  if (d && typeof d.targetId === 'string') ids.push(d.targetId);
+  return ids;
+}
+
+function recordTargets(jobDir, ids) {
+  if (!ids.length) return;
+  const file = path.join(jobDir, 'browser-targets.json');
+  let known = [];
+  try { known = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* first */ }
+  const all = [...new Set([...known, ...ids])];
+  if (all.length !== known.length) fs.writeFileSync(file, JSON.stringify(all), { mode: 0o600 });
+}
+
+function filterTools(result, opts = {}) {
+  const tools = (result.tools || []).filter((t) => offered(t.name, opts)).map((t) => {
+    const keep = allowedArgs(t.name, opts);
     const schema = { ...(t.inputSchema || { type: 'object' }) };
     schema.properties = Object.fromEntries(Object.entries(schema.properties || {}).filter(([k]) => keep.has(k)));
     if (Array.isArray(schema.required)) schema.required = schema.required.filter((k) => keep.has(k));
@@ -127,8 +163,10 @@ function lineReader(stream, onLine) {
 function main() {
   const jobDir = fs.realpathSync(process.env.BOT_JOB_DIR || '');
   const command = JSON.parse(process.env.BOT_BROWSER_COMMAND || '["agent-browser","mcp"]');
+  const opts = { cdpPort: process.env.BOT_BROWSER_CDP_PORT ? Number(process.env.BOT_BROWSER_CDP_PORT) : null };
   const env = { ...process.env };
   delete env.BOT_BROWSER_COMMAND;
+  delete env.BOT_BROWSER_CDP_PORT;
   const server = spawn(command[0], command.slice(1), { stdio: ['pipe', 'pipe', 'inherit'], env });
   const listIds = new Set();
   const counter = { n: 0 };
@@ -141,7 +179,7 @@ function main() {
     if (Array.isArray(msg)) { toClient({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'batches are not supported' } }); return; }
     if (msg.method === 'tools/list') listIds.add(msg.id);
     if (msg.method === 'tools/call') {
-      const why = checkCall(msg.params, jobDir, counter);
+      const why = checkCall(msg.params, jobDir, counter, opts);
       if (why) {
         toClient({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: `Refused: ${why}.` }], isError: true } });
         return;
@@ -154,7 +192,9 @@ function main() {
     try { msg = JSON.parse(line); } catch { return; }
     if (listIds.has(msg.id) && msg.result) {
       listIds.delete(msg.id);
-      msg.result = filterTools(msg.result);
+      msg.result = filterTools(msg.result, opts);
+    } else if (opts.cdpPort && msg.result) {
+      try { recordTargets(jobDir, targetIds(msg.result)); } catch { /* best effort */ }
     }
     toClient(msg);
   });
@@ -165,4 +205,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { checkCall, filterTools, isLocalHost, okUrl, ALLOW };
+module.exports = { checkCall, filterTools, isLocalHost, okUrl, targetIds, ALLOW, CHROME_HIDDEN };

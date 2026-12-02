@@ -28,6 +28,7 @@ const { renderInstructions } = require('./instructions.cjs');
 const { connector } = require('./connector.cjs');
 const memory = require('./memory.cjs');
 const { transcribeJob } = require('./transcribe.cjs');
+const { createChrome, sessionFor } = require('./chrome.cjs');
 
 const RETRY_DELAY_MS = 30000;
 
@@ -37,8 +38,14 @@ function readJson(file, fallback) {
 
 function stamp(ms) { return new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z'); }
 
-function createEngine({ root, config, connectorConfig, now = Date.now, log = () => {}, hooks = {} }) {
+function createEngine({ root, config, connectorConfig, now = Date.now, log = () => {}, hooks = {}, chrome = null }) {
   const paths = runtimePaths(root);
+  const chromeMode = config.browser.enabled && config.browser.mode === 'chrome';
+  // The bot's real Chrome (runtime/lib/chrome.cjs); tests inject a fake.
+  const browserChrome = chromeMode ? chrome || createChrome({
+    port: config.browser.chrome.port, userDataDir: config.browser.chrome.userDataDir, launch: config.browser.chrome.launch,
+    browserCommand: config.browser.command, log,
+  }) : null;
   const queue = createQueue(paths.queue);
   const running = new Map(); // job key -> promise
   const browserRuns = new Set(); // keys of runs that have the browser (one Chrome profile: one at a time)
@@ -156,9 +163,26 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     });
   }
 
-  function usesBrowser(job) {
+  /**
+   * May this job have the browser at all (browser.who)? The browser can be
+   * signed in to the owner's accounts, so by default only a principal's own
+   * 1:1 chat and their routines get it. The one check used for the gate, the
+   * MCP config, the allowed tools and the instructions.
+   */
+  function browserAllowed(job, request) {
     if (!config.browser.enabled) return false;
-    try { return route({ job, request: requestOf(job), config }).tier !== 'haiku'; } catch { return false; }
+    if (job.kind === 'routine') return true;
+    const who = config.browser.who;
+    if (who === 'everyone') return true;
+    const principal = / \(allowed sender, principal\)/.test((request && request.from) || '');
+    return principal && (who === 'principals' || !isGroup(job.chat));
+  }
+
+  function usesBrowser(job) {
+    try {
+      const request = requestOf(job);
+      return browserAllowed(job, request) && route({ job, request, config }).tier !== 'haiku';
+    } catch { return false; }
   }
 
   function start(batch, browser = false) {
@@ -265,18 +289,49 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     };
     fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(jobFile, null, 2), { mode: 0o600 });
     const instructionsFile = path.join(dir, 'instructions.md');
+    let noBrowserWhy = null;
+    let browser = null;
+    let browserMode = null;
+    let session = null;
+    if (tier !== 'haiku' && browserAllowed(primary, request)) {
+      if (!chromeMode) {
+        browserMode = 'isolated';
+        browser = writeBrowserMcp(dir, config.browser, { AGENT_BROWSER_PROFILE: paths.browserProfile, AGENT_BROWSER_SESSION: 'bot-runtime' });
+      } else {
+        const ready = await browserChrome.ensure();
+        if (ready.ok) {
+          browserMode = 'chrome';
+          session = sessionFor(`${primary.key}#${primary.hops || 0}#${primary.attempts || 0}`);
+          fs.writeFileSync(path.join(dir, 'browser-before.json'), JSON.stringify(await browserChrome.pageTargets()), { mode: 0o600 });
+          browser = writeBrowserMcp(dir, config.browser, { AGENT_BROWSER_SESSION: session, BOT_BROWSER_CDP_PORT: String(config.browser.chrome.port) });
+        } else {
+          noBrowserWhy = 'the browser is not available right now';
+          log(`chrome: ${ready.why}`);
+        }
+      }
+    } else if (tier !== 'haiku') {
+      noBrowserWhy = config.browser.enabled ? 'the browser is only for the owner\'s own requests' : null;
+    }
+    if (session) {
+      jobFile.browser = { mode: 'chrome', session, port: config.browser.chrome.port };
+      fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(jobFile, null, 2), { mode: 0o600 });
+    }
     fs.writeFileSync(instructionsFile, renderInstructions({
       assistant: connectorConfig.assistantName, tier, siblings: siblingNames, transcripts, unheard,
       canHandOff: (primary.hops || 0) < config.maxHandoffs, memoryDir, notes: extra.notes,
-      routine: primary.kind === 'routine', principal: !!extra.principal,
+      routine: primary.kind === 'routine', principal: !!extra.principal, browser: browserMode, noBrowserWhy,
     }), { mode: 0o600 });
-    const browser = tier !== 'haiku' && config.browser.enabled
-      ? writeBrowserMcp(dir, config.browser, { AGENT_BROWSER_PROFILE: paths.browserProfile, AGENT_BROWSER_SESSION: 'bot-runtime' }) : null;
     const prompt = 'A new WhatsApp request is in request.md in your working folder. Handle it as your instructions say, using the job tool.';
-    const args = claudeArgs({ tier, model: config.claude.models[tier], prompt, instructionsFile, addDirs: [memoryDir], mcpConfigFile: browser });
+    const args = claudeArgs({ tier, model: config.claude.models[tier], prompt, instructionsFile, addDirs: [memoryDir], mcpConfigFile: browser, chrome: browserMode === 'chrome' });
     const env = { ...process.env, BOT_JOB_DIR: dir, PATH: `${path.dirname(process.execPath)}:${process.env.PATH || ''}` };
     const r = await runClaude({ command: config.claude.command, args, cwd: dir, env, timeoutMs: config.runTimeoutSeconds * 1000 });
-    if (browser) await closeBrowser();
+    if (browserMode === 'isolated') await closeBrowser();
+    if (browserMode === 'chrome') {
+      try {
+        const { closed } = await browserChrome.cleanupRun({ jobDir: dir, session });
+        if (closed.length) log(`chrome: closed ${closed.length} tab(s) of ${primary.key}`);
+      } catch (e) { log(`chrome cleanup: ${e.message}`); }
+    }
     fs.writeFileSync(path.join(dir, 'claude-result.json'), JSON.stringify({ code: r.code, timedOut: r.timedOut, result: r.result, stderr: r.stderr.slice(-4000) }, null, 2), { mode: 0o600 });
 
     const replies = readJson(path.join(dir, 'replied.json'), []);
@@ -321,7 +376,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     while (running.size) await Promise.all([...running.values()]);
   }
 
-  return { tick, idle, held, usage, running: () => running.size, paths };
+  return { tick, idle, held, usage, running: () => running.size, paths, chrome: browserChrome };
 }
 
 module.exports = { createEngine };

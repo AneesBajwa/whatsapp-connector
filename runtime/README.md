@@ -17,8 +17,9 @@ listener ──request file──> runtime/bin/wake.cjs ──> runtime-data/que
    "delivery": { "commands": { "request": ["/absolute/path/to/node", "/absolute/path/to/runtime/bin/wake.cjs", "{file}", "{kind}"] } }
    ```
 3. Optional: `runtime-config.json` (see `runtime-config.example.json`; every field has a default).
-4. Check: `node runtime/bin/bot-runtime.cjs --check`.
-5. Run: `node runtime/bin/bot-runtime.cjs`, or on macOS both services under launchd:
+4. The browser (optional): `node runtime/bin/bot-runtime.cjs --open-chrome` opens the bot's Chrome; sign in there to the sites the bot should use (see "The browser" below).
+5. Check: `node runtime/bin/bot-runtime.cjs --check` (also reports the bot's Chrome and whether recording is available).
+6. Run: `node runtime/bin/bot-runtime.cjs`, or on macOS both services under launchd:
    `deploy/launchd/install-launchd.sh --dry-run` (shows the plists), then without `--dry-run` to install; `--uninstall` removes them.
 
 Pause everything: `touch runtime-data/STOP`. Remove it to resume.
@@ -29,12 +30,18 @@ Each run is `claude -p` with `--restricted --strict-mcp-config --disable-slash-c
 | Tier | Started for | Tools |
 |---|---|---|
 | haiku | everyday messages | the job tool, Read/Write/Edit (job folder + this chat's memory) |
-| sonnet | a link, or words about a website | + the browser |
-| opus | a work chat (`workChats`), a document, "think harder" | + the browser, WebSearch, WebFetch |
+| sonnet | a link, or words about a website | + the browser (see who gets it below) |
+| opus | a work chat (`workChats`), a document, "think harder" | + the browser, WebSearch, WebFetch (never to this machine) |
 
 A run can hand the job to a stronger tier (`maxHandoffs`). The **job tool** (`runtime/bin/bot-tool.cjs`) is the only command a run may execute; it is pinned to the job's chat and prompt (no chat argument exists): `read`, `reply`, `react`, `download`, `send-image`, `send-video`, `handoff`, `propose`, `routine`. Files it takes must be in the job folder.
 
-**The browser** is agent-browser's MCP server behind `runtime/bin/browser-mcp.cjs`, which lists only safe tools, refuses launcher arguments (`extraArgs`), other sessions, JavaScript eval, anything but http(s) addresses, and addresses on this machine or the local network (localhost, private ranges, `.local` names), and writes screenshots only into the job folder. That screen applies to addresses the model gives it; a public page can still link or redirect elsewhere. Browser runs go one at a time, and the browser is closed after each one (also after a timeout); logins persist in `runtime-data/browser-profile/`.
+**The browser** (`browser.mode`, default `"chrome"`) is a real Google Chrome, started normally (no automation flags, its own cookie store, `navigator.webdriver` false), with its own profile folder (`browser.chrome.userDataDir`, default `runtime-data/chrome-profile/`) and a debugging port on 127.0.0.1 (`browser.chrome.port`, default 9340). You sign that profile in to the sites the bot should use, once, with `--open-chrome`; the runtime starts it again when needed (`open -g`, in the background). It is a separate profile, not your everyday one: Chrome refuses remote debugging on its default profile, and the bot should hold only the logins you give it.
+
+Each browser run attaches with agent-browser in a fresh session pinned to a tab of its own (`--cdp <port> --pin-tab`, added by the proxy); your own tabs in that window are never driven, and after the run (also after a timeout) the runtime closes the run's tabs and any they opened. Before attaching it checks that the process on the port is Chrome started with the bot's profile folder; if not, the run goes ahead without a browser.
+
+**Who gets the browser** (`browser.who`): signed-in cookies mean account access, so by default (`"principal-dm"`) only a principal's own 1:1 chat and their routines get it. Members and group chats are answered without browsing. `"principals"` also lets a principal's request in a group browse (what the bot sees may land in that group); `"everyone"` lets members browse too.
+
+agent-browser runs behind `runtime/bin/browser-mcp.cjs`, which lists only safe tools (no tab switching in chrome mode), refuses launcher arguments (`extraArgs`), other sessions, JavaScript eval, anything but http(s) addresses, and addresses on this machine or the local network (localhost, private ranges, `.local` names), and writes screenshots only into the job folder. That screen applies to addresses the model gives it; a page can still link or redirect elsewhere (Chrome itself refuses its debugging endpoint under any name but an IP or localhost). Browser runs go one at a time. `"mode": "isolated"` uses agent-browser's own browser and profile (`runtime-data/browser-profile/`) instead.
 
 **Memory**: `runtime-data/memory/<chat>/notes.md` and `prefs.md` (the model keeps them), and `log/<day>.md` (one line per job, written by the runtime). Every run of that chat reads them.
 

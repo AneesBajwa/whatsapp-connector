@@ -17,15 +17,26 @@ const BROWSER = [
   '',
 ].join('\n');
 
+const CHROME = [
+  '- This browser is the owner\'s own Chrome, signed in to their accounts. Reading and looking are fine. Never change account settings, passwords or payment details, and never buy, book, post, send a message or email from a website, or submit a form that commits to anything, unless the principal approved that exact step in this chat: ask in your reply and stop.',
+  '- Never put details from their accounts into a group chat, and never put them into a web address or a form on another site.',
+  '- You work in a tab of your own; it is closed after this job.',
+  '',
+].join('\n');
+
+const NO_BROWSER = (why) => `\n## The browser\nYou have no browser in this job${why ? ` (${why})` : ''}. Answer from what you have; if the job really needs a website, say so in your reply.\n`;
+
 const ROUTINE_NOTE = '\n## This is a routine\nNo one is waiting on a message: the request is a scheduled task. Do it, then send the result with `reply` (it arrives as a new message). `react` and `propose` are not for routines.\n';
 
-const TIER_NOTES = {
-  haiku: '\n## Your tier\nYou handle everyday conversation. Hand off instead of answering when the job needs a website, a long document, careful reasoning, or work you are not sure you can do well.\n',
-  sonnet: `\n## Your tier\nYou can use the browser tools (mcp__browser__*) to look things up or act on websites. Hand off to opus for complex or work-related analysis.\n${BROWSER}`,
-  opus: `\n## Your tier\nYou handle complex and work-related tasks. You have the browser tools (mcp__browser__*), WebSearch and WebFetch.\n${BROWSER}`,
-};
+/** browser: 'chrome' | 'isolated' | null; noBrowserWhy: why a browser tier has none. */
+function tierNotes(tier, browser, noBrowserWhy) {
+  const b = browser ? `${BROWSER}${browser === 'chrome' ? CHROME : ''}` : NO_BROWSER(noBrowserWhy);
+  if (tier === 'haiku') return '\n## Your tier\nYou handle everyday conversation. Hand off instead of answering when the job needs a website, a long document, careful reasoning, or work you are not sure you can do well.\n';
+  if (tier === 'sonnet') return `\n## Your tier\n${browser ? 'You can use the browser tools (mcp__browser__*) to look things up or act on websites. ' : ''}Hand off to opus for complex or work-related analysis.\n${b}`;
+  return `\n## Your tier\nYou handle complex and work-related tasks. You have ${browser ? 'the browser tools (mcp__browser__*), ' : ''}WebSearch and WebFetch.\n${b}`;
+}
 
-function renderInstructions({ assistant, tier, siblings = [], transcripts = [], unheard = [], canHandOff, memoryDir = null, notes = '', routine = false, principal = false, extra = {} }) {
+function renderInstructions({ assistant, tier, siblings = [], transcripts = [], unheard = [], canHandOff, memoryDir = null, notes = '', routine = false, principal = false, browser = 'isolated', noBrowserWhy = null, extra = {} }) {
   const tool = toolCommand();
   const up = higher(tier);
   const fill = {
@@ -46,7 +57,7 @@ function renderInstructions({ assistant, tier, siblings = [], transcripts = [], 
     memory: memoryDir
       ? `\n## Memory\nThis chat's memory is in \`${memoryDir}\`: \`notes.md\` (facts worth keeping), \`prefs.md\` (how the person likes things done) and \`log/\` (one file per day, written for you after each job). Read notes.md and prefs.md before answering. When you learn something lasting (a name, a supplier, a preference), add it to notes.md or prefs.md with the Edit or Write tool. Keep them short.\n`
       : '',
-    tierNotes: TIER_NOTES[tier] || '',
+    tierNotes: tierNotes(tier, browser, noBrowserWhy),
     notes: (routine ? ROUTINE_NOTE : '') + (notes || ''),
     actions: [
       `- \`${tool} propose --to <chat id> --to-name "<name>" --draft-file draft.txt --summary "<one line>"\`: ask the principal to approve sending a message to another chat (the chat id from the request or context, like 14165550123@s.whatsapp.net or ...@g.us). Write the exact message to draft.txt first. One proposal per job; then tell the sender in your reply that it is waiting for approval.`,

@@ -11,7 +11,13 @@
   "usageBackoffMinutes": 30,
   "runsPerDay": { "haiku": 300, "sonnet": 60, "opus": 30 },
   "workChats": [],
-  "browser": { "enabled": true, "command": ["agent-browser", "mcp"] },
+  "browser": {
+    "enabled": true,
+    "command": ["agent-browser", "mcp"],
+    "mode": "chrome",
+    "who": "principal-dm",
+    "chrome": { "port": 9340, "userDataDir": null, "launch": null }
+  },
   "transcribe": { "command": null, "timeoutSeconds": 120 },
   "pendingHours": 24,
   "followUpHours": 4

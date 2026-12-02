@@ -20,23 +20,25 @@ const { spawn } = require('child_process');
 
 const TOOL = path.resolve(__dirname, '..', 'bin', 'bot-tool.cjs');
 const BROWSER_PROXY = path.resolve(__dirname, '..', 'bin', 'browser-mcp.cjs');
-const { ALLOW: BROWSER_TOOLS } = require('../bin/browser-mcp.cjs');
+const { ALLOW: BROWSER_TOOLS, CHROME_HIDDEN } = require('../bin/browser-mcp.cjs');
+// WebFetch must never reach this machine (the bot's Chrome debugging port lists its signed-in tabs).
+const LOOPBACK_FETCH = ['WebFetch(domain:127.0.0.1)', 'WebFetch(domain:localhost)', 'WebFetch(domain:[::1])', 'WebFetch(domain:0.0.0.0)'];
 const USAGE_LIMIT = /usage limit|limit reached|rate[ -]?limit|too many requests|\b429\b/i;
 
 /** The exact prefix the model must use to run the job tool. */
 const toolCommand = () => `node ${TOOL}`;
 
-function tierTools(tier, { browser }) {
+function tierTools(tier, { browser, chrome = false }) {
   const tools = ['Bash', 'Read', 'Write', 'Edit'];
   const allowed = [`Bash(${toolCommand()}:*)`, 'Read', 'Write', 'Edit'];
   if (tier === 'opus') { tools.push('WebSearch', 'WebFetch'); allowed.push('WebSearch', 'WebFetch'); }
-  if (browser && tier !== 'haiku') allowed.push(...Object.keys(BROWSER_TOOLS).map((t) => `mcp__browser__${t}`));
+  if (browser && tier !== 'haiku') allowed.push(...Object.keys(BROWSER_TOOLS).filter((t) => !(chrome && CHROME_HIDDEN.has(t))).map((t) => `mcp__browser__${t}`));
   return { tools, allowed };
 }
 
 /** argv for one run (without the command itself). */
-function claudeArgs({ tier, model, prompt, instructionsFile, addDirs = [], mcpConfigFile = null }) {
-  const { tools, allowed } = tierTools(tier, { browser: !!mcpConfigFile });
+function claudeArgs({ tier, model, prompt, instructionsFile, addDirs = [], mcpConfigFile = null, chrome = false }) {
+  const { tools, allowed } = tierTools(tier, { browser: !!mcpConfigFile, chrome });
   const args = [
     '-p', prompt,
     '--model', model,
@@ -50,6 +52,7 @@ function claudeArgs({ tier, model, prompt, instructionsFile, addDirs = [], mcpCo
     '--tools', ...tools,
     '--allowedTools', ...allowed,
   ];
+  if (tools.includes('WebFetch')) args.push('--disallowedTools', ...LOOPBACK_FETCH);
   for (const d of addDirs) args.push('--add-dir', d);
   if (mcpConfigFile) args.push('--mcp-config', mcpConfigFile);
   return args;
@@ -105,4 +108,4 @@ function writeBrowserMcp(jobDir, browser, env = {}) {
   return file;
 }
 
-module.exports = { claudeArgs, runClaude, tierTools, writeBrowserMcp, toolCommand, TOOL, BROWSER_PROXY, USAGE_LIMIT };
+module.exports = { claudeArgs, runClaude, tierTools, writeBrowserMcp, toolCommand, TOOL, BROWSER_PROXY, USAGE_LIMIT, LOOPBACK_FETCH };

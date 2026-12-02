@@ -27,7 +27,13 @@ const DEFAULTS = {
   workChats: [],
   fallbackText: "Sorry, I couldn't finish that just now. Please try again in a bit.",
   capText: "I've hit today's limit for this kind of request. Please try again tomorrow.",
-  browser: { enabled: true, command: ['agent-browser', 'mcp'] },
+  // mode "chrome": a real, signed-in Google Chrome (runtime/lib/chrome.cjs); "isolated": agent-browser's own profile.
+  // who: which jobs get the browser. "principal-dm" (a principal's own 1:1 chat, and their routines),
+  // "principals" (any chat where a principal asked), "everyone" (members too).
+  browser: {
+    enabled: true, command: ['agent-browser', 'mcp'], mode: 'chrome', who: 'principal-dm',
+    chrome: { port: 9340, userDataDir: null, launch: null },
+  },
   transcribe: { command: null, timeoutSeconds: 120 },
   pendingHours: 24,
   followUpHours: 4,
@@ -87,6 +93,13 @@ function loadRuntimeConfig(root, connector) {
   }
   if (!Array.isArray(c.workChats) || !c.workChats.every((j) => typeof j === 'string')) throw new Error('runtime-config.json: "workChats" must be a list of chat JIDs');
   if (c.browser.enabled) argv(c.browser.command, 'browser.command');
+  if (!['chrome', 'isolated'].includes(c.browser.mode)) throw new Error('runtime-config.json: "browser.mode" must be "chrome" or "isolated"');
+  if (!['principal-dm', 'principals', 'everyone'].includes(c.browser.who)) throw new Error('runtime-config.json: "browser.who" must be "principal-dm", "principals" or "everyone"');
+  const ch = c.browser.chrome;
+  if (!Number.isInteger(ch.port) || ch.port < 1024 || ch.port > 65535) throw new Error('runtime-config.json: "browser.chrome.port" must be a port number from 1024 to 65535');
+  if (ch.userDataDir !== null && (typeof ch.userDataDir !== 'string' || !ch.userDataDir)) throw new Error('runtime-config.json: "browser.chrome.userDataDir" must be a folder path or null');
+  argv(ch.launch, 'browser.chrome.launch');
+  ch.userDataDir = ch.userDataDir ? path.resolve(root, ch.userDataDir) : path.join(root, 'runtime-data', 'chrome-profile');
   if (c.transcribe.command !== null) {
     argv(c.transcribe.command, 'transcribe.command');
     if (!c.transcribe.command.some((a) => a.includes('{file}'))) throw new Error('runtime-config.json: "transcribe.command" must contain "{file}" where the audio file goes');
