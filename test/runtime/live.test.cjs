@@ -345,3 +345,55 @@ test('progress: once the answer is out (a reply in tool.log), no new status line
     assert.deepEqual(calls, []);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// ---------------------------------------------------------------- parallel tasks in one chat (appended 2026-12-02)
+
+const PAR = { ...LIVE, maxConcurrentRuns: 3 };
+
+test('parallel: "+ ..." in a 1:1 chat starts a task of its own beside the working one; a plain message steers the newest; "+1" is just a message', () => withKit({
+  runtime: PAR,
+  script: { runs: [
+    { steps: [{ say: 'First task.' }, { sleepMs: 2500 }, { write: { 'a.txt': 'First done.' } }, { tool: ['reply', '--text-file', 'a.txt'] }] },
+    { steps: [{ say: 'Second task.' }, { waitInput: true }, { read: 'steer-1.md' }, { write: { 'b.txt': 'Second done.' } }, { tool: ['reply', '--text-file', 'b.txt'] }] },
+  ] },
+}, async (kit) => {
+  enqueue(kit, kit.request({ id: 'P1', text: 'book the inspection' }));
+  const engine = startRun(kit);
+  await sleep(200);
+  enqueue(kit, kit.request({ id: 'P2', text: '+ find a plumber for Friday' }));
+  kit.advance(9000);
+  assert.equal(engine.tick().length, 1, 'the "+" task started beside the first');
+  await sleep(300);
+  enqueue(kit, kit.request({ id: 'P3', text: '+1 cheaper is better' }));
+  engine.tick();
+  await engine.idle();
+  const calls = kit.connectorCalls();
+  assert.deepEqual(calls.filter((c) => c.cmd === 'reply').map((c) => c.args.id).sort(), ['P1', 'P2']);
+  const dirs = kit.claudeCalls().map((c) => c.jobDir);
+  assert.equal(dirs.length, 2, 'two runs, "+1" was steered, not a third');
+  assert.ok(fs.existsSync(path.join(dirs[1], 'steer-1.md')), 'the plain message went to the newest run');
+  assert.ok(!fs.existsSync(path.join(dirs[0], 'steer-1.md')));
+  assert.equal(kit.queued().length, 0);
+}));
+
+test('parallel: "stop" stops every run in the chat, with one ✅', () => withKit({
+  runtime: PAR,
+  script: { runs: [{ steps: [{ say: 'Working.' }, { sleepMs: 20000 }, { write: { 'a.txt': 'late' } }, { tool: ['reply', '--text-file', 'a.txt'] }] }] },
+}, async (kit) => {
+  enqueue(kit, kit.request({ id: 'P1', text: 'task one' }));
+  const engine = startRun(kit);
+  enqueue(kit, kit.request({ id: 'P2', text: 'new task: task two' }));
+  kit.advance(9000);
+  assert.equal(engine.tick().length, 1);
+  await sleep(300);
+  enqueue(kit, kit.request({ id: 'P3', text: 'stop' }));
+  const t = Date.now();
+  engine.tick();
+  await engine.idle();
+  assert.ok(Date.now() - t < 8000, 'both ended without waiting');
+  const replies = kit.connectorCalls().filter((c) => c.cmd === 'reply');
+  assert.deepEqual(replies.map((c) => [c.args.id, c.text]).sort(), [['P1', 'Stopped, as you asked.'], ['P2', 'Stopped, as you asked.']]);
+  assert.deepEqual(kit.runs().map((r) => r.outcome), ['stopped', 'stopped']);
+  assert.deepEqual(kit.connectorCalls().filter((c) => c.cmd === 'react' && c.args.id === 'P3').map((c) => c.args.emoji), ['✅'], '"stop" gets one ✅');
+  assert.equal(kit.queued().length, 0);
+}));

@@ -41,6 +41,9 @@ const { createProgress } = require('./progress.cjs');
 
 const RETRY_DELAY_MS = 30000;
 const STOP_WORDS = /^(stop|cancel|abort|stop it|stop now)[.!]*$/i;
+// A 1:1 message starting "+ " or "new task:" is a task of its own, run beside the one already working
+// ("+1" is not: it needs the space).
+const PARALLEL = /^\s*(\+\s+\S|new task\s*:)/i;
 const STEER_LINE = (name) => `A new message arrived in this chat while you were working: ${name} in your working folder. Read it now; it may change or add to the task. Then carry on. Your reply should cover it too; if you have already replied, reply again (that reply answers the new message).`;
 
 function readJson(file, fallback) {
@@ -66,7 +69,8 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
   const browserDirs = new Map(); // key -> job folder of a chrome run in progress (its tabs: browser-targets.json)
   const runningChats = new Set();
   const inFlight = new Set();
-  const active = new Map(); // chat -> the steerable run working on it
+  const active = new Map(); // chat -> the steerable runs working on it, oldest first
+  const parallelOf = new Map(); // job key -> started with "+ " / "new task:" (the request never changes)
   const extraKeys = new Map(); // primary key -> keys a run took over while it worked (steers, a stop)
 
   const state = () => readJson(paths.state, {});
@@ -148,13 +152,29 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
    * Prompts for a chat whose run is still working: handed to that run (or a
    * "stop" ends it). Before the start gates: a busy chat never starts a run.
    */
+  /** A task of its own beside the chat's other runs ("+ ..." in a 1:1 chat, not a forward). */
+  function isParallel(j) {
+    if (!config.parallel || j.kind !== 'prompt' || isGroup(j.chat)) return false;
+    if (!parallelOf.has(j.key)) {
+      let request = null;
+      try { request = readRequest(j.requestFile); } catch { /* unreadable: not parallel */ }
+      parallelOf.set(j.key, !!(request && !request.forwarded && PARALLEL.test(String(request.promptText || ''))));
+    }
+    return parallelOf.get(j.key);
+  }
+  /** What runs one at a time: the chat, or a parallel task on its own (kept through hand-offs and retries). */
+  const laneOf = (j) => (isParallel(j) ? `${j.chat}#${j.key}` : j.chat);
+
   function steer() {
     if (!active.size) return;
     for (const j of queue.list()) {
       if (j.kind !== 'prompt' || inFlight.has(j.key)) continue;
-      const run = active.get(j.chat);
-      if (!run || run.closed) continue;
+      const runs = (active.get(j.chat) || []).filter((r) => !r.closed);
+      if (!runs.length) continue;
       if (!WAITING.has(requestStatus(j.requestFile))) continue;
+      if (isParallel(j)) continue; // runs beside them
+      // A plain message goes to the newest run in the chat; "stop" stops them all.
+      const run = runs[runs.length - 1];
       let request;
       try { request = readRequest(j.requestFile); } catch { continue; }
       // "1" / "send it" with an approval waiting is for the approval, not the run: settled now.
@@ -168,13 +188,18 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
         continue;
       }
       inFlight.add(j.key);
-      run.taken.add(j.key);
       if (STOP_WORDS.test(String(request.promptText || '').trim())) {
-        run.stopJob = j;
-        if (run.progress) run.progress.note('⏹ Stopping, as you asked');
-        if (run.control.stop) run.control.stop();
+        const ack = { done: false }; // one ✅ for "stop", however many runs it ended
+        for (const r of runs) {
+          r.taken.add(j.key);
+          r.stopJob = j;
+          r.stopAck = ack;
+          if (r.progress) r.progress.note('⏹ Stopping, as you asked');
+          if (r.control.stop) r.control.stop();
+        }
         continue;
       }
+      run.taken.add(j.key);
       run.pending.push(inject(run, j).catch((e) => { log(`steer ${j.key}: ${e.message}`); inFlight.delete(j.key); run.taken.delete(j.key); }));
     }
   }
@@ -237,14 +262,16 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     if (h) return [];
     const started = [];
     const jobs = queue.list().filter((j) => !inFlight.has(j.key));
-    const byChat = new Map();
+    const byChat = new Map(); // by lane: a chat, or a parallel task of its own
     for (const j of jobs) {
-      if (!byChat.has(j.chat)) byChat.set(j.chat, []);
-      byChat.get(j.chat).push(j);
+      const lane = laneOf(j);
+      if (!byChat.has(lane)) byChat.set(lane, []);
+      byChat.get(lane).push(j);
     }
-    for (const [chat, list] of byChat) {
+    for (const [lane, list] of byChat) {
+      const { chat } = list[0];
       if (running.size >= config.maxConcurrentRuns) break;
-      if (runningChats.has(chat)) continue;
+      if (runningChats.has(lane)) continue;
       if (list.some((j) => j.notBefore && j.notBefore > now())) continue; // a retry pending: keep its batch together
       const ready = list.filter((j) => !j.notBefore || j.notBefore <= now());
       if (!ready.length) continue;
@@ -350,14 +377,14 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     const [primary] = batch;
     if (browser) browserRuns.add(primary.key);
     for (const j of batch) inFlight.add(j.key);
-    runningChats.add(primary.chat);
+    runningChats.add(laneOf(primary));
     const p = runBatch(primary, batch.slice(1))
       .catch((e) => { log(`run failed: ${e.stack || e.message}`); })
       .finally(() => {
         for (const j of batch) inFlight.delete(j.key);
         for (const k of extraKeys.get(primary.key) || []) inFlight.delete(k);
         extraKeys.delete(primary.key);
-        runningChats.delete(primary.chat);
+        runningChats.delete(laneOf(primary));
         running.delete(primary.key);
         browserRuns.delete(primary.key);
         if (hooks.onIdle && !running.size) hooks.onIdle();
@@ -519,7 +546,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     const progress = showProgress ? createProgress({ job: primary, dir, settings: config.progress, cli, log, shots }) : null;
     const run = { primary, dir, control, progress, steers: [], stopJob: null, nextSteer: 0, pending: [], closed: false, taken: new Set() };
     extraKeys.set(primary.key, run.taken);
-    if (steerable && stream) active.set(primary.chat, run);
+    if (steerable && stream) active.set(primary.chat, [...(active.get(primary.chat) || []), run]);
     if (progress) progress.start();
     const stopTyping = startTyping(primary);
     let r;
@@ -527,7 +554,8 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       r = await runClaude({ command: config.claude.command, args, cwd: dir, env, timeoutMs: config.runTimeoutSeconds * 1000, stream, prompt, onEvent: (ev) => { if (progress) progress.onEvent(ev); noteSeen(run, ev); noteWeb(dir, ev); }, control });
     } finally {
       run.closed = true;
-      active.delete(primary.chat);
+      const left = (active.get(primary.chat) || []).filter((x) => x !== run);
+      if (left.length) active.set(primary.chat, left); else active.delete(primary.chat);
       await Promise.all(run.pending);
       await stopTyping();
     }
@@ -556,7 +584,9 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     if (run.stopJob) {
       await finish('⏹ Stopped');
       if (WAITING.has(status)) await replyFixed(primary, config.stoppedText, dir);
-      for (const j of [run.stopJob, ...siblings, ...steered]) {
+      const ackStop = !run.stopAck || !run.stopAck.done;
+      if (run.stopAck) run.stopAck.done = true;
+      for (const j of [...(ackStop ? [run.stopJob] : []), ...siblings, ...steered]) {
         if (WAITING.has(requestStatus(j.requestFile))) await cli(['react', '--jid', j.chat, '--id', j.promptId, '--emoji', '✅']);
       }
       for (const j of [primary, run.stopJob, ...siblings, ...steered]) queue.remove(j.key);

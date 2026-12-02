@@ -50,6 +50,8 @@ const DEFAULTS = {
   progress: { enabled: true, firstAfterSeconds: 10, intervalSeconds: 10, screenshots: true, screenshotEverySeconds: 10, maxScreenshots: 30 },
   // A new message in a 1:1 chat while a run works there is handed to that run; "stop" ends it.
   steer: true,
+  // A 1:1 message starting "+ " or "new task:" runs as a task of its own, beside the one already working.
+  parallel: true,
   // macOS: no idle sleep while the runtime runs (caffeinate -is, tied to its pid).
   keepAwake: true,
   // A message to another chat (bot-tool propose): "auto" sends it at once when the principal asked for it in
@@ -132,6 +134,7 @@ function loadRuntimeConfig(root, connector) {
   if (typeof c.typing !== 'boolean') throw new Error('runtime-config.json: "typing" must be true or false');
   if (typeof c.heldSignal !== 'boolean') throw new Error('runtime-config.json: "heldSignal" must be true or false');
   if (typeof c.steer !== 'boolean') throw new Error('runtime-config.json: "steer" must be true or false');
+  if (typeof c.parallel !== 'boolean') throw new Error('runtime-config.json: "parallel" must be true or false');
   if (typeof c.keepAwake !== 'boolean') throw new Error('runtime-config.json: "keepAwake" must be true or false');
   if (!isObj(c.approvals) || !['auto', 'always'].includes(c.approvals.mode)) throw new Error('runtime-config.json: "approvals.mode" must be "auto" or "always"');
   for (const k of ['enabled', 'screenshots']) {
