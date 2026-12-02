@@ -372,7 +372,6 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     }
     if (session) {
       jobFile.browser = { mode: 'chrome', session, port: config.browser.chrome.port };
-      jobFile.browserCommand = config.browser.command; // bot-tool's `recording` drives the same session
       fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(jobFile, null, 2), { mode: 0o600 });
     }
     fs.writeFileSync(instructionsFile, renderInstructions({

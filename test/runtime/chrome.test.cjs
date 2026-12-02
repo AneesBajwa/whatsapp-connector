@@ -221,41 +221,6 @@ test('chrome.cjs: cleanupRun closes the tabs the run drove and leaves the owner\
   assert.equal(fs.readFileSync(closes, 'utf8'), 'RUN1\n');
 }));
 
-// ---------------------------------------------------------------- bot-tool recording
-
-const { run: botTool } = require('../../runtime/bin/bot-tool.cjs');
-const FAKE_AB = path.join(__dirname, 'fake-agent-browser.cjs');
-const hasFfmpeg = require('child_process').spawnSync('ffmpeg', ['-version']).status === 0;
-
-test('bot-tool recording: start/stop on the job\'s own Chrome session, an mp4 WhatsApp plays; refused without the browser', { skip: !hasFfmpeg && 'needs ffmpeg' }, () => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bot-rec-')));
-  try {
-    const abLog = path.join(dir, 'ab.log');
-    const job = { chat: '14165550123@s.whatsapp.net', promptId: 'P1', kind: 'prompt', root: dir, connectorCommand: ['false'] };
-    const env = { ...process.env, BOT_JOB_DIR: dir, FAKE_AB_LOG: abLog };
-    fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(job));
-    assert.match(botTool(['recording', 'start'], env).err, /only in a job that has the browser/);
-
-    fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify({ ...job, browser: { mode: 'chrome', session: 'bot-0123456789', port: 9399 }, browserCommand: [process.execPath, FAKE_AB, 'mcp'] }));
-    assert.equal(botTool(['recording', 'stop'], env).err, 'bot-tool recording: no recording in progress');
-    const s = botTool(['recording', 'start'], env);
-    assert.equal(s.exit, 0, s.err);
-    assert.match(botTool(['recording', 'start'], env).err, /already recording/);
-    const t = botTool(['recording', 'stop'], env);
-    assert.equal(t.exit, 0, t.err);
-    assert.equal(t.out.file, 'recording.mp4');
-    const probe = require('child_process').spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_name,width,pix_fmt', '-of', 'csv=p=0', path.join(dir, 'recording.mp4')], { encoding: 'utf8' });
-    assert.equal(probe.stdout.trim(), 'h264,1280,yuv420p');
-    const calls = fs.readFileSync(abLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-    assert.deepEqual(calls.map((c) => [c.session, c.argv.slice(0, 5)]), [
-      ['bot-0123456789', ['--cdp', '9399', '--pin-tab', 'record', 'start']],
-      ['bot-0123456789', ['--cdp', '9399', '--pin-tab', 'record', 'stop']],
-    ]);
-    assert.equal(calls[0].argv[5], path.join(dir, 'recording.webm'), 'recorded inside the job folder');
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'recording.json'), 'utf8')).stopped, true);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-});
-
 test('chrome.cjs: cleanupRun also closes an about:blank that appeared during the run (agent-browser\'s first attach), not one that was there before', () => withFake(async ({ root, start }) => {
   const port = await freePort();
   const dir = path.join(root, 'profile');

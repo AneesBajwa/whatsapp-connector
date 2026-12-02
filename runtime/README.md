@@ -18,7 +18,7 @@ listener ──request file──> runtime/bin/wake.cjs ──> runtime-data/que
    ```
 3. Optional: `runtime-config.json` (see `runtime-config.example.json`; every field has a default).
 4. The browser (optional): `node runtime/bin/bot-runtime.cjs --open-chrome` opens the bot's Chrome; sign in there to the sites the bot should use (see "The browser" below).
-5. Check: `node runtime/bin/bot-runtime.cjs --check` (also reports the bot's Chrome and whether recording is available).
+5. Check: `node runtime/bin/bot-runtime.cjs --check` (also reports the bot's Chrome).
 6. Run: `node runtime/bin/bot-runtime.cjs`, or on macOS both services under launchd:
    `deploy/launchd/install-launchd.sh --dry-run` (shows the plists), then without `--dry-run` to install; `--uninstall` removes them.
 
@@ -33,7 +33,7 @@ Each run is `claude -p` with `--restricted --strict-mcp-config --disable-slash-c
 | sonnet | a link, or words about a website | + the browser (see who gets it below) |
 | opus | a work chat (`workChats`), a document, "think harder" | + the browser, WebSearch, WebFetch (never to this machine) |
 
-A run can hand the job to a stronger tier (`maxHandoffs`). The **job tool** (`runtime/bin/bot-tool.cjs`) is the only command a run may execute; it is pinned to the job's chat and prompt (no chat argument exists): `read`, `reply`, `react`, `download`, `send-image`, `send-video`, `recording`, `handoff`, `propose`, `routine`. Files it takes must be in the job folder.
+A run can hand the job to a stronger tier (`maxHandoffs`). The **job tool** (`runtime/bin/bot-tool.cjs`) is the only command a run may execute; it is pinned to the job's chat and prompt (no chat argument exists): `read`, `reply`, `react`, `download`, `send-image`, `send-video`, `handoff`, `propose`, `routine`. Files it takes must be in the job folder.
 
 **The browser** (`browser.mode`, default `"chrome"`) is a real Google Chrome, started normally (no automation flags, its own cookie store, `navigator.webdriver` false), with its own profile folder (`browser.chrome.userDataDir`, default `runtime-data/chrome-profile/`) and a debugging port on 127.0.0.1 (`browser.chrome.port`, default 9340). You sign that profile in to the sites the bot should use, once, with `--open-chrome`; the runtime starts it again when needed (`open -g`, in the background). It is a separate profile, not your everyday one: Chrome refuses remote debugging on its default profile, and the bot should hold only the logins you give it.
 
@@ -42,8 +42,6 @@ Each browser run attaches with agent-browser in a fresh session pinned to a tab 
 **Who gets the browser** (`browser.who`): signed-in cookies mean account access, so by default (`"principal-dm"`) only a principal's own 1:1 chat and their routines get it. Members and group chats are answered without browsing. `"principals"` also lets a principal's request in a group browse (what the bot sees may land in that group); `"everyone"` lets members browse too.
 
 agent-browser runs behind `runtime/bin/browser-mcp.cjs`, which lists only safe tools (no tab switching in chrome mode), refuses launcher arguments (`extraArgs`), other sessions, JavaScript eval, anything but http(s) addresses, and addresses on this machine or the local network (localhost, private ranges, `.local` names), and writes screenshots only into the job folder. That screen applies to addresses the model gives it; a page can still link or redirect elsewhere (Chrome itself refuses its debugging endpoint under any name but an IP or localhost). Browser runs go one at a time.
-
-**Recordings** (chrome mode, needs ffmpeg): `bot-tool recording start`, then the steps in the browser, then `recording stop` records the run's own tab and leaves `recording.mp4` in the job folder (H.264, at most 1280 px wide and 120 s, under 16 MB), which the run sends with `send-video`. A recording left running is stopped after the run. `--check` says whether recording is available.
 
 `"mode": "isolated"` uses agent-browser's own browser and profile (`runtime-data/browser-profile/`) instead.
 

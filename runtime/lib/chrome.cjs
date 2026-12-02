@@ -124,20 +124,11 @@ function createChrome({ port, userDataDir, launch = null, browserCommand = ['age
     return run(cli[0], [...cli.slice(1), 'close'], { env: { ...process.env, AGENT_BROWSER_SESSION: session } });
   }
 
-  /** Stop a recording the run left going (no-op when none). */
-  function stopRecording(session) {
-    if (!cli) return Promise.resolve();
-    return run(cli[0], [...cli.slice(1), '--cdp', String(port), '--pin-tab', 'record', 'stop'], { env: { ...process.env, AGENT_BROWSER_SESSION: session }, timeoutMs: 60000 });
-  }
-
   /**
-   * After a run (also after a timeout kill): stop any recording, end the
-   * session, then close the tabs the run drove (browser-targets.json, written
+   * After a run (also after a timeout kill): end the session, then close the tabs the run drove (browser-targets.json, written
    * by the proxy) and every tab they opened. Other tabs are left alone.
    */
   async function cleanupRun({ jobDir, session }) {
-    const rec = readJson(path.join(jobDir, 'recording.json'), null);
-    if (rec && !rec.stopped) await stopRecording(session);
     await closeSession(session);
     const mine = new Set(readJson(path.join(jobDir, 'browser-targets.json'), []));
     // agent-browser's first attach to a Chrome with no ordinary tab also opens
@@ -175,7 +166,7 @@ function createChrome({ port, userDataDir, launch = null, browserCommand = ['age
     return stale;
   }
 
-  return { port, ensure, status, pageTargets, cleanupRun, sweepSessions, closeSession, stopRecording, dir };
+  return { port, ensure, status, pageTargets, cleanupRun, sweepSessions, closeSession, dir };
 }
 
 module.exports = { createChrome, sessionFor, defaultLaunch };

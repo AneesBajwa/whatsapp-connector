@@ -20,9 +20,7 @@ const { createEngine } = require('../lib/engine.cjs');
 const { ensureDir } = require('../lib/queue.cjs');
 const { createExtras } = require('../lib/extras.cjs');
 const { createChrome } = require('../lib/chrome.cjs');
-const { execFileSync } = require('child_process');
 
-const has = (cmd) => { try { execFileSync('/usr/bin/which', [cmd], { stdio: 'ignore' }); return true; } catch { return false; } };
 
 const TICK_MS = 1000;
 
@@ -36,7 +34,7 @@ async function main() {
     : null;
   if (process.argv.includes('--check')) {
     const browser = !config.browser.enabled ? { enabled: false }
-      : { enabled: true, mode: config.browser.mode, who: config.browser.who, recording: has('ffmpeg') ? 'available' : 'needs ffmpeg' };
+      : { enabled: true, mode: config.browser.mode, who: config.browser.who};
     if (chrome) {
       const st = await chrome.status(); // never starts anything
       Object.assign(browser, { port: config.browser.chrome.port, profile: config.browser.chrome.userDataDir, running: st.up, ours: st.ours, version: st.browser || null, problem: st.up ? st.why : null });
