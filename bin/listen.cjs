@@ -47,6 +47,7 @@ const { createDelivery, ledgerSummary, ledgerReport } = require('../lib/delivery
 const { onCreated } = require('../lib/request-files.cjs');
 const { enableAutoFlush } = require('../lib/message-store.cjs');
 const { writeAlert } = require('../lib/alerts.cjs');
+const { wording } = require('../lib/wording.cjs');
 const ipc = require('../lib/ipc.cjs');
 
 const ROOT = path.join(__dirname, '..');
@@ -114,7 +115,7 @@ async function main() {
       root: ROOT, config, log, event: 'cannot-start', title: 'WhatsApp listener cannot start', notify: true,
       lines: [
         'There is no linked WhatsApp session in auth/, and the listener never pairs, so it is not running and will not restart by itself.',
-        `${(config && config.ownerName) || 'The owner'} links the device again from home with pair-qr; then start the service.`,
+        wording(config).bot ? 'Whoever runs this connector links the device again with pair-qr; then start the service.' : `${(config && config.ownerName) || 'The owner'} links the device again from home with pair-qr; then start the service.`,
       ],
     });
     log('no linked session in auth/; the listener never pairs. Link the device first.');

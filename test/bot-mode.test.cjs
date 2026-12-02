@@ -161,3 +161,48 @@ test('config: connector-config.json is preferred when both files exist, and the 
   write({ mode: 'nope' }, 'connector-config.json');
   assert.throws(() => loadConfig(dir), /^Error: connector-config\.json: mode must be/);
 }));
+
+// ---------------------------------------------------------------- wording
+
+const { wording } = require('../lib/wording.cjs');
+const { DEFAULTS } = require('../lib/config.cjs');
+const botConfig = (extra = {}) => ({
+  ...DEFAULTS, ...BOT_CONFIG, ...extra,
+  bot: { dmRequiresTrigger: false, groupsRequireTrigger: true, approvalText: 'ask the principal in this WhatsApp chat', allowedSenders: SENDERS, ...(extra.bot || {}) },
+});
+
+test('wording: owner mode names the owner and the assistant app', () => {
+  const w = wording({ ...DEFAULTS, ownerName: 'Alex' });
+  assert.equal(w.bot, false);
+  assert.equal(w.tell, 'Tell Alex in the Muse app.');
+  assert.equal(w.needsApproval, "still needs Alex's approval in the Muse app");
+  assert.equal(wording({ ...DEFAULTS, ownerName: 'Alex', assistantName: 'Jarvis' }).tell, 'Tell Alex in the Jarvis app.');
+  assert.equal(wording(null).tell, 'Tell the owner in the Muse app.');
+});
+
+test('wording: bot mode addresses the principal, never an app', () => {
+  const w = wording(botConfig());
+  assert.equal(w.bot, true);
+  assert.equal(w.who, 'the principal (Mike)');
+  assert.equal(w.tell, 'Tell the principal (Mike); how is up to you.');
+  assert.equal(w.needsApproval, 'still needs approval from the principal (Mike): ask the principal in this WhatsApp chat');
+  for (const phrase of Object.values(w)) assert.doesNotMatch(String(phrase), /\bapp\b|Muse|Anees/);
+});
+
+test('assistantName: alerts and events are titled with it', () => {
+  const { writeAlert } = require('../lib/alerts.cjs');
+  const { writeEvent } = require('../lib/lifecycle.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-name-'));
+  try {
+    const read = (name) => fs.readFileSync(path.join(root, 'requests', name), 'utf8');
+    const alert = read(writeAlert({ root, config: botConfig(), key: 'k', title: 'down', lines: ['x'] }));
+    assert.match(alert, /^# Acme Assistant alert: down$/m);
+    assert.match(alert, /^Needs approval: no\. Tell the principal \(Mike\); how is up to you\.$/m);
+    const event = read(writeEvent({ root, config: botConfig(), event: 'crashed', title: 'crashed', notify: true, lines: ['x'], now: 1767323045000 }));
+    assert.match(event, /^# Acme Assistant event: crashed$/m);
+    assert.match(event, /Tell the principal \(Mike\)/);
+    assert.doesNotMatch(alert + event, /Muse/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
