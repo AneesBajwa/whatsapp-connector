@@ -255,3 +255,20 @@ test('bot-tool recording: start/stop on the job\'s own Chrome session, an mp4 Wh
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'recording.json'), 'utf8')).stopped, true);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('chrome.cjs: cleanupRun also closes an about:blank that appeared during the run (agent-browser\'s first attach), not one that was there before', () => withFake(async ({ root, start }) => {
+  const port = await freePort();
+  const dir = path.join(root, 'profile');
+  fs.mkdirSync(dir);
+  await start([`--user-data-dir=${fs.realpathSync(dir)}`, `--remote-debugging-port=${port}`], {
+    FAKE_CHROME_TABS: JSON.stringify([{ id: 'NEWTAB', url: 'chrome://newtab/' }, { id: 'OLDBLANK', url: 'about:blank' }, { id: 'RUNBLANK', url: 'about:blank' }, { id: 'OWNERNEW', url: 'https://example.org/' }]),
+  });
+  await waitUp(port);
+  const job = path.join(root, 'job');
+  fs.mkdirSync(job);
+  fs.writeFileSync(path.join(job, 'browser-before.json'), JSON.stringify([{ id: 'NEWTAB', url: 'chrome://newtab/' }, { id: 'OLDBLANK', url: 'about:blank' }]));
+  const chrome = createChrome({ port, userDataDir: dir, browserCommand: [process.execPath, '-e', 'process.exit(0)', 'mcp'] });
+  const r = await chrome.cleanupRun({ jobDir: job, session: 'bot-0123456789' });
+  assert.deepEqual(r.closed, ['RUNBLANK']);
+  assert.deepEqual((await chrome.pageTargets()).map((t) => t.id), ['NEWTAB', 'OLDBLANK', 'OWNERNEW']);
+}));

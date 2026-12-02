@@ -66,3 +66,16 @@ test('usage limit: each waiting prompt gets ⏳ once and stays queued (not dropp
   assert.deepEqual(kit.runs().slice(-2).map((r) => r.outcome), ['answered', 'answered'], 'in_progress prompts still run');
   assert.deepEqual(kit.queued(), []);
 }));
+
+test('usage limit: a failed ⏳ is not retried on every tick', () => withKit({ runtime: { heldSignal: true }, script: { runs: [{ exit: 1, stderr: 'Claude AI usage limit reached|1796200000' }] } }, async (kit) => {
+  const e = kit.engine();
+  prompt(kit, { chat: MIKE, id: 'X1', text: 'first' });
+  process.env.FAKE_CONNECTOR_FAIL = 'react';
+  try {
+    await drain(kit, e);
+    for (let i = 0; i < 5; i++) { kit.advance(60000); e.tick(); await e.idle(); }
+  } finally { delete process.env.FAKE_CONNECTOR_FAIL; }
+  assert.equal(calls(kit, 'react').length, 1);
+  assert.equal(e.held(), 'usage-limit');
+  assert.equal(kit.queued().length, 1, 'still queued');
+}));

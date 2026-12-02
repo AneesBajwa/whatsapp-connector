@@ -110,10 +110,12 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       for (const j of queue.list()) {
         if (j.kind !== 'prompt' || j.signalled || inFlight.has(j.key)) continue;
         if (requestStatus(j.requestFile) !== 'pending') continue;
+        // One try per prompt, success or not: it is only a courtesy, and a
+        // failing connector must not be hit on every tick of a long hold.
         const r = await cli(['react', '--jid', j.chat, '--id', j.promptId, '--emoji', '⏳']);
-        if (r.code !== 0) { log(`⏳ for ${j.key}: ${(r.stderr || '').trim()}`); continue; }
+        if (r.code !== 0) log(`⏳ for ${j.key} failed: ${(r.stderr || '').trim()}`);
         const cur = queue.list().find((x) => x.key === j.key);
-        if (cur) queue.save({ ...cur, signalled: true });
+        if (cur) queue.save({ ...cur, signalled: r.code === 0 ? true : 'failed' });
       }
     }
   }
@@ -382,8 +384,10 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     const args = claudeArgs({ tier, model: config.claude.models[tier], prompt, instructionsFile, addDirs: [memoryDir], mcpConfigFile: browser, chrome: browserMode === 'chrome' });
     const env = { ...process.env, BOT_JOB_DIR: dir, PATH: `${path.dirname(process.execPath)}:${process.env.PATH || ''}` };
     const stopTyping = startTyping(primary);
-    const r = await runClaude({ command: config.claude.command, args, cwd: dir, env, timeoutMs: config.runTimeoutSeconds * 1000 });
-    await stopTyping();
+    let r;
+    try {
+      r = await runClaude({ command: config.claude.command, args, cwd: dir, env, timeoutMs: config.runTimeoutSeconds * 1000 });
+    } finally { await stopTyping(); }
     if (browserMode === 'isolated') await closeBrowser();
     if (browserMode === 'chrome') {
       try {

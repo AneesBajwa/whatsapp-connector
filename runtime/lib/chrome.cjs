@@ -140,6 +140,14 @@ function createChrome({ port, userDataDir, launch = null, browserCommand = ['age
     if (rec && !rec.stopped) await stopRecording(session);
     await closeSession(session);
     const mine = new Set(readJson(path.join(jobDir, 'browser-targets.json'), []));
+    // agent-browser's first attach to a Chrome with no ordinary tab also opens
+    // an about:blank of its own (probed, 0.38.2): one that appeared during the
+    // run and is still blank goes too.
+    const before = readJson(path.join(jobDir, 'browser-before.json'), null);
+    if (Array.isArray(before)) {
+      const had = new Set(before.map((t) => t.id));
+      for (const t of await pageTargets()) if (t.url === 'about:blank' && !had.has(t.id)) mine.add(t.id);
+    }
     if (!mine.size) return { closed: [] };
     const v = await version();
     const infos = v && v.webSocketDebuggerUrl ? ((await cdp(v.webSocketDebuggerUrl, 'Target.getTargets')) || {}).targetInfos || [] : [];
