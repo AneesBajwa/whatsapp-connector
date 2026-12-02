@@ -174,9 +174,11 @@ async function main() {
   const book = createStateBook(paths.state);
   const prompts = createPromptEngine({ rt, book, config, root: ROOT, log, audit });
   const health = createHealthMonitor({ rt, config, root: ROOT, audit, log });
-  log(config.allChats
-    ? `listening in every chat for @${config.triggerWord} from the account owner`
-    : `watching ${config.watchlist.length} chat(s) for @${config.triggerWord} from the account owner`);
+  log(config.mode === 'bot'
+    ? `bot mode: listening for prompts from ${config.bot.allowedSenders.length} allowed sender(s)`
+    : config.allChats
+      ? `listening in every chat for @${config.triggerWord} from the account owner`
+      : `watching ${config.watchlist.length} chat(s) for @${config.triggerWord} from the account owner`);
 
   let lastMessageAt = null;
   // Messages that came in, as opposed to the echo of what this device sent
@@ -344,7 +346,12 @@ async function main() {
     if (command === 'status') {
       health.check(); // on demand: an outage alert is never later than this
       const connected = rt.connectionState === 'open';
-      const body = { connected, me: rt.me(), listener: listenerInfo(), diag: rt.diag };
+      const body = {
+        connected, me: rt.me(), listener: listenerInfo(), diag: rt.diag,
+        mode: config.mode,
+        assistantName: config.assistantName,
+        ...(config.mode === 'bot' && config.bot ? { allowedSenders: config.bot.allowedSenders.length } : {}),
+      };
       if (!connected) body.reason = FATAL_REASONS[rt.fatalCode] || 'reconnecting';
       return { exit: connected ? 0 : 1, out: [body], err: [] };
     }

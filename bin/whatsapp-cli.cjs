@@ -15,12 +15,21 @@
  * One process per session: connected commands take ../session.lock and wait
  * for it (--lock-wait, default 120 s).
  *
+ * Two modes (muse-config.json "mode"):
+ *   owner (default): the linked account is the owner's; only their own
+ *     @<triggerWord> messages are prompts.
+ *   bot: the linked account is the assistant's own number; prompts come from
+ *     the senders listed in "bot.allowedSenders" (every 1:1 message, and in
+ *     groups @<triggerWord> or an @-mention of the assistant). The
+ *     assistant's own messages never count.
+ *
  * Session credentials live in ../auth/. That directory is the login: chmod
  * 700/600, never copied into chat, logs, docs, or any other machine.
  * Deleting it unlinks the connector. Never call sock.logout().
  *
  * Usage:
  *   node whatsapp-cli.cjs status
+ *     (connection, plus the mode; in bot mode also how many senders are allowed)
  *   node whatsapp-cli.cjs pair [--phone <number with country code, digits only>]
  *   node whatsapp-cli.cjs pair-qr
  *   node whatsapp-cli.cjs sync
@@ -36,6 +45,7 @@
  *      text messages within 15 minutes, delete for everyone within 60 hours)
  *   node whatsapp-cli.cjs react --jid <jid> --id <message-id> --emoji ✅ [--participant <sender jid>]
  *   node whatsapp-cli.cjs reply --jid <jid> --id <prompt-id> (--text "..." | --text-file <path>) [--keep-open]
+ *     (answers a prompt: the owner's in owner mode, an allowed sender's in bot mode)
  *   node whatsapp-cli.cjs escalate --jid <jid> --id <prompt-id> (--text "what to check" | --text-file <path>)
  *     (hands a prompt that needs a live check to the main agent: writes
  *      requests/escalations/<file> (Kind: escalation), sets ⏳, posts nothing;
@@ -355,9 +365,13 @@ async function main() {
     await rt.waitForOpen(90000);
     await rt.waitForSync(seconds(args.syncWait, DEFAULT_SYNC_WAIT_S) * 1000);
     const needsState = ['react', 'reply', 'escalate', 'watchlist', 'send', 'edit', 'delete'].includes(command);
-    const config = needsState ? loadConfig(ROOT, { log }) : null;
+    let config = needsState ? loadConfig(ROOT, { log }) : null;
+    // status only reports the mode: a config it cannot read must not stop it reporting the connection.
+    if (command === 'status') {
+      try { config = loadConfig(ROOT, { log }); } catch (e) { log(`warning: ${errorMessage(e)}`); }
+    }
     // No listener: a file this run writes for Muse (an escalation) is pushed by this run.
-    if (config) onCreated(createDelivery({ root: ROOT, config, log, standalone: true }).notify);
+    if (config && needsState) onCreated(createDelivery({ root: ROOT, config, log, standalone: true }).notify);
     const res = await runCommand(rt, command, args, {
       cwd: process.cwd(),
       book: needsState ? createStateBook(paths.state) : null,

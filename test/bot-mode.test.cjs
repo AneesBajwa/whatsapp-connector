@@ -624,3 +624,64 @@ test('bot reply: the chat\'s other JID form reaches the same prompt', () => with
   assert.equal(z('Z1').status, 'answered');
   assert.equal(z('Z2').status, 'answered');
 }));
+
+// ---------------------------------------------------------------- status, alerts, bad config
+
+test('bot status: reports the mode and how many senders are allowed, never their numbers', () => withBot({}, async (kit) => {
+  const r = await cliAsync(kit, ['status']);
+  assert.equal(r.result.mode, 'bot');
+  assert.equal(r.result.assistantName, 'Acme Assistant');
+  assert.equal(r.result.allowedSenders, 2);
+  assert.doesNotMatch(r.stdout, /4165550123|4165550124/);
+}));
+
+test('owner status: reports owner mode and no sender count', async () => {
+  const kit = createKit({ creds: QR_LINKED, config: {} });
+  try {
+    const r = kit.cli(['status']);
+    assert.equal(r.result.mode, 'owner');
+    assert.equal('allowedSenders' in r.result, false);
+  } finally {
+    kit.cleanup();
+  }
+});
+
+test('bot expiry: an unanswered prompt gets ⌛ and an alert addressed to the principal', () => withBot({
+  config: { ...BOT_CONFIG, expireAfterMinutes: 0.03 },
+}, async (kit) => {
+  await promptAndWait(kit, dm(SARA_PN, 'X1', 'anyone there?'));
+  await waitUntil(() => reactions(kit).some((r) => r.emoji === '⌛'), { what: '⌛', timeout: 10000 });
+  const alertFile = await waitUntil(() => fs.readdirSync(kit.path('requests')).find((f) => f.includes('-alert-expired')), { what: 'alert file' });
+  const alert = fs.readFileSync(kit.path(`requests/${alertFile}`), 'utf8');
+  assert.match(alert, /^# Acme Assistant alert: no answer in /m);
+  assert.match(alert, /Acme Assistant did not answer Sara's prompt in /);
+  assert.match(alert, /Tell the principal \(Mike\)/);
+  assert.doesNotMatch(alert, /Muse|@agent prompt|Anees/);
+}));
+
+test('bot config: an invalid bot block stops the listener; it never falls back to owner mode', async () => {
+  const kit = createKit({ creds: QR_LINKED, config: { mode: 'bot', bot: { allowedSenders: [] } } });
+  try {
+    kit.queue([waMessage({ chat: GROUP, id: 'O1', text: '@agent hello', fromMe: true })]);
+    const listener = kit.startListener();
+    const { code } = await listener.exited;
+    assert.notEqual(code, 0);
+    assert.match(listener.log(), /allowedSenders must list at least one sender/);
+    assert.equal(requestFiles(kit).length, 0);
+    assert.equal(kit.sends().length, 0);
+  } finally {
+    kit.cleanup();
+  }
+});
+
+test('status: an unreadable config still reports the connection, without the mode', async () => {
+  const kit = createKit({ creds: QR_LINKED, config: { mode: 'nope' } });
+  try {
+    const r = kit.cli(['status']);
+    assert.equal(r.exit, 0, r.stderr);
+    assert.equal(r.result.connected, true);
+    assert.equal('mode' in r.result, false);
+  } finally {
+    kit.cleanup();
+  }
+});
