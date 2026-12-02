@@ -55,7 +55,17 @@ agent-browser runs behind `runtime/bin/browser-mcp.cjs`, which lists only safe t
 
 **Follow-ups**: a request that failed even after its retry gets one note to the principal after `followUpHours`.
 
-**Voice notes**: set `transcribe.command`, an argv with `{file}` (e.g. a whisper.cpp command); its output becomes `transcript-<id>.txt` in the job folder. With none set, the run is told it cannot hear the note and asks for text.
+**Voice notes**: set `transcribe.command`, an argv with `{file}`; its output becomes `transcript-<id>.txt` in the job folder. With none set, or when it fails or hears no speech, the run is told it cannot hear the note and asks for text. For whisper.cpp on a Mac (runs locally, nothing leaves the machine):
+```sh
+brew install whisper.cpp ffmpeg
+mkdir -p ~/.local/share/whisper.cpp/models && cd ~/.local/share/whisper.cpp/models
+curl -LO https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin   # multilingual, ~1.6 GB
+```
+```json
+"transcribe": { "command": ["/absolute/path/to/node", "/absolute/path/to/runtime/bin/transcribe-whisper.cjs",
+                            "--model", "/Users/you/.local/share/whisper.cpp/models/ggml-large-v3-turbo.bin", "{file}"] }
+```
+`transcribe-whisper.cjs` converts the Ogg/Opus note to 16 kHz WAV with ffmpeg, then runs `whisper-cli` (language detected; `--language en` to fix it). A short note takes a few seconds on Apple silicon.
 
 ## Limits and failures
 - One run per chat; `maxConcurrentRuns` overall; a run is stopped after `runTimeoutSeconds` (must be under the connector's `expireAfterMinutes`).

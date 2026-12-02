@@ -13,7 +13,9 @@
  *   - lets a URL through only when it is public http(s) (or about:blank): not
  *     localhost, private/link-local addresses or bare LAN names. Pages can
  *     still link or redirect anywhere; this only screens addresses it is given;
- *   - writes screenshots only inside the job folder (BOT_JOB_DIR).
+ *   - writes screenshots only inside the job folder (BOT_JOB_DIR);
+ *   - chrome mode: withholds any result once the tab has gone to this machine
+ *     or the local network (see createProxy).
  *
  * Chrome mode (BOT_BROWSER_CDP_PORT set): the browser is the bot's real,
  * signed-in Chrome. Every call goes out with `--cdp <port> --pin-tab`, so the
@@ -160,20 +162,37 @@ function lineReader(stream, onLine) {
   });
 }
 
-function main() {
-  const jobDir = fs.realpathSync(process.env.BOT_JOB_DIR || '');
-  const command = JSON.parse(process.env.BOT_BROWSER_COMMAND || '["agent-browser","mcp"]');
-  const opts = { cdpPort: process.env.BOT_BROWSER_CDP_PORT ? Number(process.env.BOT_BROWSER_CDP_PORT) : null };
-  const env = { ...process.env };
-  delete env.BOT_BROWSER_COMMAND;
-  delete env.BOT_BROWSER_CDP_PORT;
-  const server = spawn(command[0], command.slice(1), { stdio: ['pipe', 'pipe', 'inherit'], env });
-  const listIds = new Set();
-  const counter = { n: 0 };
-  const toClient = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`);
-  const toServer = (msg) => server.stdin.write(`${JSON.stringify(msg)}\n`);
+/** The page URL a tool result names (structuredContent.response.data.url), or null. */
+function pageUrl(result) {
+  const d = result && result.structuredContent && result.structuredContent.response && result.structuredContent.response.data;
+  return d && typeof d.url === 'string' ? d.url : null;
+}
 
-  lineReader(process.stdin, (line) => {
+/** True for a page the bot may not read: one served by this machine or the local network. */
+function isLocalPage(u) {
+  try { const url = new URL(u); return /^https?:$/.test(url.protocol) && isLocalHost(url.hostname); } catch { return false; }
+}
+
+/**
+ * The message routing, without the processes: lines from Claude Code
+ * (fromClient) and from agent-browser (fromServer).
+ *
+ * Chrome mode adds a guard: a page can send the signed-in tab to this
+ * machine itself (a script or a redirect to http://127.0.0.1:<debug port>/json/list
+ * shows the owner's tab titles and addresses; probed on Chrome 158). So after
+ * every tool call the proxy asks agent-browser for the tab's URL before the
+ * result goes back; when it is on this machine or the local network, the
+ * result is withheld, the tab is sent to about:blank, and the run is told why.
+ */
+function createProxy({ jobDir, opts = {}, toClient, toServer }) {
+  const listIds = new Set();
+  const callIds = new Set();
+  const held = new Map(); // internal get_url id -> the held server response
+  const counter = { n: 0 };
+  let internal = 0;
+  const extra = () => ['--cdp', String(opts.cdpPort), '--pin-tab'];
+
+  function fromClient(line) {
     let msg;
     try { msg = JSON.parse(line); } catch { return; }
     if (Array.isArray(msg)) { toClient({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'batches are not supported' } }); return; }
@@ -184,20 +203,66 @@ function main() {
         toClient({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: `Refused: ${why}.` }], isError: true } });
         return;
       }
+      callIds.add(msg.id);
     }
     toServer(msg);
-  });
-  lineReader(server.stdout, (line) => {
+  }
+
+  function fromServer(line) {
     let msg;
     try { msg = JSON.parse(line); } catch { return; }
+    if (typeof msg.id === 'string' && msg.id.startsWith('__bot_blank_')) return; // our own about:blank
+    if (typeof msg.id === 'string' && held.has(msg.id)) {
+      const orig = held.get(msg.id);
+      held.delete(msg.id);
+      const url = pageUrl(msg.result) || pageUrl(orig.result);
+      if (url && isLocalPage(url)) {
+        toServer({ jsonrpc: '2.0', id: `__bot_blank_${++internal}`, method: 'tools/call', params: { name: 'agent_browser_open', arguments: { url: 'about:blank', extraArgs: extra() } } });
+        let host = url;
+        try { host = new URL(url).host; } catch { /* keep */ }
+        toClient({ jsonrpc: '2.0', id: orig.id, result: { content: [{ type: 'text', text: `Refused: the page went to ${host}, an address on this machine or the local network, which you may not read. The tab was cleared; do not go back there.` }], isError: true } });
+        return;
+      }
+      toClient(orig);
+      return;
+    }
     if (listIds.has(msg.id) && msg.result) {
       listIds.delete(msg.id);
       msg.result = filterTools(msg.result, opts);
-    } else if (opts.cdpPort && msg.result) {
-      try { recordTargets(jobDir, targetIds(msg.result)); } catch { /* best effort */ }
+      toClient(msg);
+      return;
+    }
+    if (callIds.has(msg.id)) {
+      callIds.delete(msg.id);
+      if (opts.cdpPort && msg.result) {
+        try { recordTargets(jobDir, targetIds(msg.result)); } catch { /* best effort */ }
+        const id = `__bot_url_${++internal}`;
+        held.set(id, msg);
+        toServer({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'agent_browser_get_url', arguments: { extraArgs: extra() } } });
+        return;
+      }
     }
     toClient(msg);
+  }
+
+  return { fromClient, fromServer };
+}
+
+function main() {
+  const jobDir = fs.realpathSync(process.env.BOT_JOB_DIR || '');
+  const command = JSON.parse(process.env.BOT_BROWSER_COMMAND || '["agent-browser","mcp"]');
+  const opts = { cdpPort: process.env.BOT_BROWSER_CDP_PORT ? Number(process.env.BOT_BROWSER_CDP_PORT) : null };
+  const env = { ...process.env };
+  delete env.BOT_BROWSER_COMMAND;
+  delete env.BOT_BROWSER_CDP_PORT;
+  const server = spawn(command[0], command.slice(1), { stdio: ['pipe', 'pipe', 'inherit'], env });
+  const proxy = createProxy({
+    jobDir, opts,
+    toClient: (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`),
+    toServer: (msg) => server.stdin.write(`${JSON.stringify(msg)}\n`),
   });
+  lineReader(process.stdin, proxy.fromClient);
+  lineReader(server.stdout, proxy.fromServer);
   process.stdin.on('end', () => server.stdin.end());
   server.on('exit', (code) => process.exit(code === null ? 1 : code));
   for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => server.kill(sig));
@@ -205,4 +270,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { checkCall, filterTools, isLocalHost, okUrl, targetIds, ALLOW, CHROME_HIDDEN };
+module.exports = { checkCall, filterTools, isLocalHost, okUrl, targetIds, pageUrl, isLocalPage, createProxy, ALLOW, CHROME_HIDDEN };

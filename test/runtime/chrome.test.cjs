@@ -272,3 +272,66 @@ test('chrome.cjs: cleanupRun also closes an about:blank that appeared during the
   assert.deepEqual(r.closed, ['RUNBLANK']);
   assert.deepEqual((await chrome.pageTargets()).map((t) => t.id), ['NEWTAB', 'OLDBLANK', 'OWNERNEW']);
 }));
+
+// ---------------------------------------------------------------- proxy guard: never read this machine's pages
+
+const { createProxy, isLocalPage } = require('../../runtime/bin/browser-mcp.cjs');
+
+function proxyHarness(opts) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-guard-'));
+  const toClient = [];
+  const toServer = [];
+  const p = createProxy({ jobDir: dir, opts, toClient: (m) => toClient.push(m), toServer: (m) => toServer.push(m) });
+  const result = (url, extra = {}) => ({ content: [{ type: 'text', text: 'page text' }], structuredContent: { response: { data: { url, ...extra } } } });
+  return { dir, toClient, toServer, p, result, send: (m) => p.fromClient(JSON.stringify(m)), reply: (m) => p.fromServer(JSON.stringify(m)) };
+}
+
+test('proxy guard, chrome mode: after each call the tab URL is checked; a page on this machine is withheld and the tab cleared', () => {
+  const h = proxyHarness({ cdpPort: 9399 });
+  try {
+    // A public page: the result goes through after the URL check.
+    h.send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'agent_browser_open', arguments: { url: 'https://example.com' } } });
+    assert.equal(h.toServer.length, 1);
+    h.reply({ jsonrpc: '2.0', id: 1, result: h.result('https://example.com/', { targetId: 'T1' }) });
+    assert.equal(h.toClient.length, 0, 'held until the URL is known');
+    const check = h.toServer.at(-1);
+    assert.equal(check.params.name, 'agent_browser_get_url');
+    assert.deepEqual(check.params.arguments.extraArgs, ['--cdp', '9399', '--pin-tab']);
+    h.reply({ jsonrpc: '2.0', id: check.id, result: h.result('https://example.com/') });
+    assert.deepEqual(h.toClient.map((m) => [m.id, m.result.content[0].text]), [[1, 'page text']]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(h.dir, 'browser-targets.json'), 'utf8')), ['T1']);
+
+    // The page's script went to Chrome's debugging endpoint before a snapshot.
+    h.send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'agent_browser_snapshot', arguments: {} } });
+    h.reply({ jsonrpc: '2.0', id: 2, result: { content: [{ type: 'text', text: '[{"title":"Bank - owner tab"}]' }] } });
+    const check2 = h.toServer.at(-1);
+    h.reply({ jsonrpc: '2.0', id: check2.id, result: h.result('http://127.0.0.1:9399/json/list') });
+    const refused = h.toClient.at(-1);
+    assert.equal(refused.id, 2);
+    assert.equal(refused.result.isError, true);
+    assert.match(refused.result.content[0].text, /^Refused: the page went to 127\.0\.0\.1:9399, an address on this machine/);
+    assert.doesNotMatch(JSON.stringify(h.toClient), /owner tab/, 'the content never reaches the run');
+    const blank = h.toServer.at(-1);
+    assert.deepEqual([blank.params.name, blank.params.arguments.url], ['agent_browser_open', 'about:blank']);
+    h.reply({ jsonrpc: '2.0', id: blank.id, result: h.result('about:blank') });
+    assert.equal(h.toClient.length, 2, 'our own about:blank is never passed on');
+
+    for (const u of ['http://localhost:9340/json/version', 'http://192.168.1.1/', 'http://[::1]:9340/']) assert.equal(isLocalPage(u), true, u);
+    for (const u of ['https://example.com/', 'about:blank', 'chrome://newtab/']) assert.equal(isLocalPage(u), false, u);
+  } finally { fs.rmSync(h.dir, { recursive: true, force: true }); }
+});
+
+test('proxy guard: isolated mode passes results straight through; tools/list is filtered; refusals never reach the server', () => {
+  const h = proxyHarness({});
+  try {
+    h.send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'agent_browser_open', arguments: { url: 'https://example.com' } } });
+    h.reply({ jsonrpc: '2.0', id: 1, result: h.result('http://127.0.0.1:8080/') });
+    assert.equal(h.toClient.length, 1);
+    h.send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'agent_browser_eval', arguments: {} } });
+    assert.equal(h.toServer.length, 1, 'refused locally');
+    assert.match(h.toClient.at(-1).result.content[0].text, /^Refused: the tool agent_browser_eval/);
+    h.send({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
+    h.reply({ jsonrpc: '2.0', id: 3, result: { tools: [{ name: 'agent_browser_eval', inputSchema: {} }, { name: 'agent_browser_open', inputSchema: { properties: { url: {}, extraArgs: {} } } }] } });
+    assert.deepEqual(h.toClient.at(-1).result.tools.map((t) => [t.name, Object.keys(t.inputSchema.properties)]), [['agent_browser_open', ['url']]]);
+  } finally { fs.rmSync(h.dir, { recursive: true, force: true }); }
+});

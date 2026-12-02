@@ -60,3 +60,37 @@ test('voice: transcribe.command must say where the file goes', () => {
     assert.throws(() => loadRuntimeConfig(kit.root, { mode: 'bot', expireAfterMinutes: 30 }), /\{file\}/);
   } finally { kit.cleanup(); }
 });
+
+// ---------------------------------------------------------------- runtime/bin/transcribe-whisper.cjs
+
+const { spawnSync } = require('child_process');
+const WRAPPER = path.join(__dirname, '..', '..', 'runtime', 'bin', 'transcribe-whisper.cjs');
+const FAKE_WHISPER = path.join(__dirname, 'fake-whisper.cjs');
+const hasFfmpeg = spawnSync('ffmpeg', ['-version']).status === 0;
+
+test('transcribe-whisper: Opus voice note -> 16 kHz mono WAV -> whisper-cli; the transcript on one line', { skip: !hasFfmpeg && 'needs ffmpeg' }, () => {
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'bot-whisper-'));
+  try {
+    const ogg = path.join(dir, 'note.ogg');
+    assert.equal(spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-c:a', 'libopus', ogg]).status, 0);
+    const model = path.join(dir, 'model.bin');
+    fs.writeFileSync(model, 'x');
+    const log = path.join(dir, 'w.json');
+    const fakeCli = path.join(dir, 'whisper-cli');
+    fs.writeFileSync(fakeCli, `#!/bin/sh\nexec "${process.execPath}" "${FAKE_WHISPER}" "$@"\n`, { mode: 0o755 });
+    const run = (args, env = {}) => spawnSync(process.execPath, [WRAPPER, '--whisper', fakeCli, ...args], { encoding: 'utf8', env: { ...process.env, FAKE_WHISPER_LOG: log, ...env } });
+
+    const r = run(['--model', model, ogg]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, 'Can you order 40 bags of concrete?\n');
+    const { argv, ok } = JSON.parse(fs.readFileSync(log, 'utf8'));
+    assert.equal(ok, true);
+    assert.deepEqual(argv.slice(0, 6), ['-m', model, '-l', 'auto', '-nt', '-np']);
+
+    assert.match(run(['--model', path.join(dir, 'missing.bin'), ogg]).stderr, /--model must name a whisper.cpp model file/);
+    assert.match(run(['--model', model, '--language', 'fr;rm', ogg]).stderr, /--language must be/);
+    assert.match(run(['--model', model, path.join(dir, 'nope.ogg')]).stderr, /ffmpeg could not read the audio/);
+    const silent = run(['--model', model, ogg], { FAKE_WHISPER_SILENT: '1' });
+    assert.equal(silent.status, 1, 'no speech is a failure, so the run is told it could not hear the note');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
