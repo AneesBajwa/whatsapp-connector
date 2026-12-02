@@ -57,7 +57,10 @@ const DEFAULTS = {
   // A message to another chat (bot-tool propose): "auto" sends it at once when the principal asked for it in
   // their own 1:1 chat, the job has not read web pages, and the owner already has messages with that chat;
   // anything else, and every message with "always", waits for the principal's vote on a poll.
-  approvals: { mode: 'auto' },
+  // check: after web pages were read, a small model compares a message to another chat with the
+  // principal's own words before it goes out without a poll. alwaysOk: numbers (owner-set) that need
+  // no earlier messages in the chat to be auto-approved; the check still applies.
+  approvals: { mode: 'auto', check: { enabled: true, command: ['claude'], model: 'haiku', timeoutSeconds: 45 }, alwaysOk: [] },
   pendingHours: 24,
   followUpHours: 4,
 };
@@ -137,6 +140,10 @@ function loadRuntimeConfig(root, connector) {
   if (typeof c.parallel !== 'boolean') throw new Error('runtime-config.json: "parallel" must be true or false');
   if (typeof c.keepAwake !== 'boolean') throw new Error('runtime-config.json: "keepAwake" must be true or false');
   if (!isObj(c.approvals) || !['auto', 'always'].includes(c.approvals.mode)) throw new Error('runtime-config.json: "approvals.mode" must be "auto" or "always"');
+  const ck = c.approvals.check;
+  if (!isObj(ck) || typeof ck.enabled !== 'boolean' || !Array.isArray(ck.command) || !ck.command.length || ck.command.some((x) => typeof x !== 'string') || typeof ck.model !== 'string') throw new Error('runtime-config.json: "approvals.check" needs enabled (true/false), command (argv) and model');
+  posInt(ck.timeoutSeconds, 'approvals.check.timeoutSeconds');
+  if (!Array.isArray(c.approvals.alwaysOk) || c.approvals.alwaysOk.some((n) => !/^\+?\d{7,15}$/.test(String(n)))) throw new Error('runtime-config.json: "approvals.alwaysOk" must be a list of phone numbers');
   for (const k of ['enabled', 'screenshots']) {
     if (typeof c.progress[k] !== 'boolean') throw new Error(`runtime-config.json: "progress.${k}" must be true or false`);
   }

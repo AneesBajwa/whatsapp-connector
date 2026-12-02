@@ -287,3 +287,64 @@ test('ask: the vote is read from the chat the poll went to (notify\'s resolved c
     assert.equal(JSON.parse(fs.readFileSync(path.join(j.dir, 'asks.json'), 'utf8'))[0].jid, '1234567890@lid');
   } finally { j.done(); }
 });
+
+// ---------------------------------------------------------------- the message check after web pages; always-OK numbers (appended 2026-12-02)
+
+/** A stand-in for the check model: logs its stdin and argv, answers with the given text and exit code. */
+function fakeCheck(kit, answer, code = 0) {
+  const file = kit.p('fake-check.cjs');
+  fs.writeFileSync(file, `let s='';process.stdin.on('data',(d)=>{s+=d;});process.stdin.on('end',()=>{require('fs').appendFileSync(${JSON.stringify(kit.p('fake-check.log'))},JSON.stringify({argv:process.argv.slice(2),stdin:s})+'\\n');process.stdout.write(${JSON.stringify(answer)});process.exit(${code});});`);
+  return { command: [process.execPath, file] };
+}
+const checkLog = (kit) => (fs.existsSync(kit.p('fake-check.log')) ? fs.readFileSync(kit.p('fake-check.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+const WEB = PROPOSE([{ fetch: 'https://example.com/hours' }, { sleepMs: 300 }]);
+
+test('check: after a web page, a draft the check clears (SEND) goes out at once; the check saw only the principal\'s words, the recipient and the fenced draft, with no tools', async () => {
+  const kit0 = createRuntimeKit({});
+  const ck = fakeCheck(kit0, 'SEND\n');
+  try {
+    await withKit({ runtime: { ...AUTO, approvals: { mode: 'auto', check: { enabled: true, ...ck } } }, script: { runs: [WEB] } }, async ({ kit, run, loops }) => {
+      prompt(kit, { chat: MIKE, id: 'C1', text: 'check their hours online and tell supplier co I am running late' });
+      await run();
+      assert.equal(calls(kit, 'send').length, 1);
+      assert.equal(calls(kit, 'send')[0].text, DRAFT);
+      assert.deepEqual(loops().actions, []);
+      const [c] = checkLog(kit0);
+      assert.match(c.stdin, /> check their hours online and tell supplier co I am running late/);
+      assert.match(c.stdin, /Recipient: Supplier Co 14165559999@s\.whatsapp\.net/);
+      assert.match(c.stdin, /<<DRAFT-[0-9a-f]{12}\nRunning 10 minutes late, sorry! Mike\nDRAFT-[0-9a-f]{12}>>/);
+      assert.deepEqual(c.argv.slice(c.argv.indexOf('--tools'), c.argv.indexOf('--tools') + 2), ['--tools', '']);
+      assert.ok(c.argv.includes('--strict-mcp-config') && c.argv.includes('--no-session-persistence'));
+    });
+  } finally { kit0.cleanup(); }
+});
+
+test('check: HOLD, a failed check and an unclear answer all mean the poll', async () => {
+  for (const [answer, code, why] of [['HOLD: adds a payment link nobody asked for\n', 0, /adds a payment link/], ['', 1, /could not run/], ['Looks fine to me!\n', 0, /no clear answer/]]) {
+    const kit0 = createRuntimeKit({});
+    const ck = fakeCheck(kit0, answer, code);
+    try {
+      await withKit({ runtime: { ...AUTO, approvals: { mode: 'auto', check: { enabled: true, ...ck } } }, script: { runs: [WEB] } }, async ({ kit, run, loops }) => {
+        prompt(kit, { chat: MIKE, id: 'C2', text: 'tell supplier co I am running late' });
+        await run();
+        assert.equal(calls(kit, 'send').length, 0, why.source);
+        assert.match(JSON.parse(proposeResult(kit).stdout).note, why);
+        assert.equal(loops().actions[0].status, 'awaiting');
+      });
+    } finally { kit0.cleanup(); }
+  }
+});
+
+test('alwaysOk: a number the owner listed needs no earlier messages in the chat; a member\'s request still waits', async () => {
+  await withKit({ runtime: { ...AUTO, approvals: { mode: 'auto', alwaysOk: ['+14165559999'] } }, script: { runs: [PROPOSE()] } }, async ({ kit, run }) => {
+    prompt(kit, { chat: MIKE, id: 'K1', text: 'tell supplier co I am running late' });
+    await run();
+    assert.equal(calls(kit, 'send').length, 1);
+    assert.ok(!calls(kit, 'read').some((c) => c.args.jid === SUPPLIER), 'no store lookup needed');
+  }, { known: false });
+  await withKit({ runtime: { ...AUTO, approvals: { mode: 'auto', alwaysOk: ['14165559999'] } }, script: { runs: [PROPOSE()] } }, async ({ kit, run }) => {
+    prompt(kit, { chat: SARA, id: 'K2', text: 'tell supplier co I am running late', from: SARA_FROM });
+    await run();
+    assert.equal(calls(kit, 'send').length, 0);
+  }, { known: false });
+});

@@ -495,7 +495,11 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     const shotEnv = showProgress && config.progress.screenshots && principalDm
       ? { BOT_PROGRESS_SHOTS: JSON.stringify({ everyMs: config.progress.screenshotEverySeconds * 1000, max: config.progress.maxScreenshots, minGapMs: 3000 }) } : {};
     // Auto-approval needs the event stream: it is how the runtime sees the job read the web (web.json).
-    jobFile.approvals = { auto: config.approvals.mode === 'auto' && principalDm && isPrompt && !request.forwarded && stream };
+    jobFile.approvals = {
+      auto: config.approvals.mode === 'auto' && principalDm && isPrompt && !request.forwarded && stream,
+      check: config.approvals.check.enabled ? { command: config.approvals.check.command, model: config.approvals.check.model, timeoutSeconds: config.approvals.check.timeoutSeconds } : null,
+      alwaysOk: config.approvals.alwaysOk,
+    };
     // bot-tool ask: a poll in the chat the principal is in right now.
     jobFile.canAsk = principalDm && isPrompt;
     fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(jobFile, null, 2), { mode: 0o600 });

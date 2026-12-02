@@ -39,6 +39,8 @@ function createRuntimeKit({ runtime = {}, connectorConfig = BOT_CONFIG, script =
     steer: false,
     approvals: { mode: 'always' }, // the earlier tests describe every message waiting for a vote; approvals.test covers "auto"
     ...runtime,
+    // The message check never calls the real claude in tests; approvals.test turns it on with a fake.
+    approvals: { ...(runtime.approvals || { mode: 'always' }), check: { enabled: false, command: ['false'], model: 'haiku', timeoutSeconds: 45, ...((runtime.approvals || {}).check || {}) } },
   }));
   const logs = { claude: p('fake-claude.log'), connector: p('fake-connector.log'), tool: p('fake-tool.log'), script: p('fake-script.json') };
   const setScript = (s) => fs.writeFileSync(logs.script, JSON.stringify(s));
