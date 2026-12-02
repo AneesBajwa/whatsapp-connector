@@ -24,6 +24,7 @@ const { createChrome } = require('../lib/chrome.cjs');
 
 const TICK_MS = 1000;
 const KEEP_MS = 30000;
+const CHROME_NOTE_MS = 10 * 60000;
 
 async function main() {
   const root = process.env.BOT_ROOT || path.resolve(__dirname, '..', '..');
@@ -61,6 +62,8 @@ async function main() {
       // The browser is always there: started now, restarted if it is quit or crashes, one tab kept open, stale tabs closed.
       let keeping = false;
       let lastWhy = null;
+      let downSince = null;
+      let noted = false;
       const keep = async () => {
         if (keeping) return;
         keeping = true;
@@ -68,12 +71,33 @@ async function main() {
           const r = await chrome.keep({ busy: engine.browserBusy(), staleMs: config.browser.chrome.staleTabMinutes * 60000 });
           if (!r.ok && r.why !== lastWhy) log(`chrome keeper: ${r.why}`);
           lastWhy = r.ok ? null : r.why;
+          // Down for 10 minutes: the principal hears about it once (and once more when it is back).
+          if (!r.ok) {
+            if (!downSince) downSince = Date.now();
+            if (!noted && Date.now() - downSince >= CHROME_NOTE_MS) {
+              noted = true;
+              extras.ownerNote(`The bot's browser has not been able to start for 10 minutes (${r.why}). Browsing tasks will say so until it is back.`);
+            }
+          } else {
+            if (noted) extras.ownerNote('The bot\'s browser is working again.');
+            downSince = null;
+            noted = false;
+          }
           if (r.closed.length) log(`chrome keeper: closed ${r.closed.length} stale tab(s)`);
         } catch (e) { log(`chrome keeper: ${e.message}`); } finally { keeping = false; }
       };
       keep();
       keepTimer = setInterval(keep, KEEP_MS);
     }
+  }
+  // Keep the Mac from idle-sleeping while the runtime runs (caffeinate ends with this process).
+  // A closed lid on battery still sleeps the Mac.
+  if (config.keepAwake && process.platform === 'darwin') {
+    try {
+      const { spawn } = require('child_process');
+      spawn('caffeinate', ['-is', '-w', String(process.pid)], { stdio: 'ignore', detached: true }).unref();
+      log('keep-awake: caffeinate -is while the runtime runs');
+    } catch (e) { log(`keep-awake: ${e.message}`); }
   }
   log(`started (pid ${process.pid}); assistant "${connectorConfig.assistantName}"; up to ${config.maxConcurrentRuns} runs at once`);
 

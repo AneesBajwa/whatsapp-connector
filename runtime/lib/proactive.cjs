@@ -20,6 +20,12 @@
  * Unfinished jobs (failed after retries) get one note to the principal after
  * followUpHours.
  *
+ * Health: the listener's connection alerts (requests/*-alert-health-*.md,
+ * logged by wake in runtime-data/events.log) become notes for the principal.
+ * "Down" and "closed for good" can't go out over WhatsApp, so they show as a
+ * notification on this Mac (localNotify); "back" goes to the principal's
+ * chat. ownerNote() queues any other note (the daemon's Chrome watchdog).
+ *
  * State: runtime-data/loops.json, routines.json, actions/<id>.txt. Only the
  * daemon writes them; bot-tool leaves its requests in the job folder.
  */
@@ -70,7 +76,7 @@ function senderName(request) {
   return oneLine(String((request && request.from) || 'someone').replace(/\s*<[^>]*>\s*$/, '').replace(/\s*\([^)]*\)\s*$/, ''), 60);
 }
 
-function createProactive({ root, config, connectorConfig, now = Date.now, log = () => {}, cli, queue }) {
+function createProactive({ root, config, connectorConfig, now = Date.now, log = () => {}, cli, queue, localNotify = () => {} }) {
   const paths = runtimePaths(root);
   const actionsDir = path.join(paths.data, 'actions');
   const loadLoops = () => readJson(paths.loops, { actions: [], unfinished: [] });
@@ -298,9 +304,46 @@ function createProactive({ root, config, connectorConfig, now = Date.now, log = 
     }
   }
 
+  /** New connection alerts since the last pass (the first pass only marks where the log ends). */
+  function readHealth(loops) {
+    let body = '';
+    try { body = fs.readFileSync(paths.events, 'utf8'); } catch { return; }
+    if (typeof loops.eventsOffset !== 'number' || loops.eventsOffset > body.length) { loops.eventsOffset = body.length; return; }
+    const fresh = body.slice(loops.eventsOffset);
+    const cut = fresh.lastIndexOf('\n');
+    if (cut < 0) return;
+    loops.eventsOffset += cut + 1;
+    const to = principals[0] && principals[0].number;
+    for (const line of fresh.slice(0, cut).split('\n').filter(Boolean)) {
+      let ev;
+      try { ev = JSON.parse(line); } catch { continue; }
+      const m = ev.kind === 'alert' && /-alert-(health-down|health-recovered|health-fatal)/.exec(ev.file || '');
+      if (!m) continue;
+      let text = '';
+      try { text = fs.readFileSync(path.join(root, 'requests', path.basename(ev.file)), 'utf8'); } catch { /* gone */ }
+      const mins = /about (\d+) minute/.exec(text);
+      if (m[1] === 'health-down') localNotify('WhatsApp bot offline', `No WhatsApp connection${mins ? ` for ${mins[1]} min` : ''}. It keeps retrying.`);
+      else if (m[1] === 'health-fatal') localNotify('WhatsApp bot stopped', 'WhatsApp closed the session. See logs/listener.log; it may need linking again.');
+      else if (to) loops.unfinished.push({ at: 0, to, text: `I was offline${mins ? ` for about ${mins[1]} minutes` : ''} (no WhatsApp connection). I'm back now, and messages sent meanwhile are being picked up.` });
+      log(`health: ${m[1]}`);
+    }
+  }
+
+  /** A note for the first principal, sent on the next timer pass (quiet hours and the cap apply; retried). */
+  function ownerNote(text) {
+    return locked(() => {
+      const loops = loadLoops();
+      const to = principals[0] && principals[0].number;
+      if (!to) return;
+      loops.unfinished.push({ at: 0, to, text });
+      saveLoops(loops);
+    }).catch((e) => log(`owner note: ${e.message}`));
+  }
+
   async function runTimers() {
     const t = now();
     const loops = loadLoops();
+    readHealth(loops);
     for (const a of loops.actions) {
       // Only a crash leaves 'sending' behind (sends happen under the lock): never retried.
       if (a.status === 'sending') {
@@ -367,7 +410,7 @@ function createProactive({ root, config, connectorConfig, now = Date.now, log = 
     return locked(runTimers).catch((e) => log(`timers: ${e.stack || e.message}`)).finally(() => { busy = false; });
   }
 
-  return { tick, hooks: { intercept, prepare, afterRun, onUnfinished, awaitsChoice }, typedChoice, describe };
+  return { tick, ownerNote, hooks: { intercept, prepare, afterRun, onUnfinished, awaitsChoice }, typedChoice, describe };
 }
 
 module.exports = { createProactive, typedChoice, principalOf, OPTIONS };

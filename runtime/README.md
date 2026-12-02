@@ -53,6 +53,8 @@ agent-browser runs behind `runtime/bin/browser-mcp.cjs`, which lists only safe t
 
 **Routines** (a principal's own 1:1 chat): `bot-tool routine add --text-file task.txt --daily 07:30 | --weekly "mon 07:30" | --at 2026-12-03T07:30 [--model sonnet] [--as-is]`, `routine list`, `routine remove`. When due (local time, never in quiet hours), it runs as a job whose reply goes to the principal with `notify`; `--as-is` sends the text itself with no model. A routine missed while the runtime was down runs once, with no catching up.
 
+**Health**: when the WhatsApp connection comes back after an outage (the listener's `health.alertAfterMinutes`), the principal gets a note: "I was offline for about N minutes ... I'm back now". A note cannot go out while WhatsApp is down, so "down" and "session closed for good" (logged out, replaced) show as a notification on this Mac instead. If the bot's Chrome cannot start for 10 minutes, the principal hears about it once, and again when it works. Alerts from before the runtime started are not replayed. `keepAwake` (default on, macOS): `caffeinate -is` stops idle sleep while the runtime runs, and ends with it; a closed lid on battery still sleeps the Mac, and then nothing runs.
+
 **Follow-ups**: a request that failed even after its retry gets one note to the principal after `followUpHours`.
 
 **Voice notes**: set `transcribe.command`, an argv with `{file}`; its output becomes `transcript-<id>.txt` in the job folder. With none set, or when it fails or hears no speech, the run is told it cannot hear the note and asks for text. For whisper.cpp on a Mac (runs locally, nothing leaves the machine):

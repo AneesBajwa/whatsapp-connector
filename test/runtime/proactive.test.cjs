@@ -320,3 +320,38 @@ test('typed answers and schedules', () => {
   assert.match(parseSchedule({ daily: '07:30', weekly: 'mon 07:00' }).error, /exactly one/);
   assert.match(parseSchedule({ at: '2020-01-01T00:00' }, now).error, /future/);
 });
+
+// ---------------------------------------------------------------- health notes (appended 2026-12-02)
+
+test('health: a connection back after an outage is a note in the principal\'s chat; down and closed show on this Mac; old alerts are not replayed', async () => {
+  const kit = createRuntimeKit({ connectorConfig: QUIET_OFF });
+  try {
+    const connectorConfig = loadConfig(kit.root);
+    const config = loadRuntimeConfig(kit.root, connectorConfig);
+    const cli = (args) => connector(config.connector.command, args, { cwd: kit.root });
+    const local = [];
+    const p = createProactive({ root: kit.root, config, connectorConfig, now: kit.now, cli, queue: createQueue(kit.paths.queue), localNotify: (title, text) => local.push([title, text]) });
+    const alert = (key, line) => {
+      const name = `20261202T150000Z-alert-${key}.md`;
+      fs.writeFileSync(kit.p('requests', name), `# Acme Assistant alert\n\nStatus: pending\nKind: alert\n\n${line}\n`);
+      wake({ root: kit.root, file: kit.p('requests', name), kind: 'alert', now: kit.now() });
+    };
+    alert('health-recovered-old', 'The listener is back online after about 99 minute(s) without a WhatsApp connection.');
+    await p.tick();
+    assert.equal(notifies(kit).length, 0, 'an alert from before the runtime started is not replayed');
+    alert('health-down', 'The listener is not connected to WhatsApp ... (about 12 minute(s)). It keeps retrying.');
+    alert('health-recovered', 'The listener is back online after about 14 minute(s) without a WhatsApp connection.');
+    await p.tick();
+    const n = notifies(kit);
+    assert.equal(n.length, 1);
+    assert.equal(n[0].args.jid, '+14165550123');
+    assert.match(n[0].text, /^I was offline for about 14 minutes \(no WhatsApp connection\)\. I'm back now/);
+    assert.deepEqual(local, [['WhatsApp bot offline', 'No WhatsApp connection for 12 min. It keeps retrying.']]);
+    alert('health-fatal-401', 'WhatsApp logged out this device.');
+    await p.tick();
+    assert.equal(local.at(-1)[0], 'WhatsApp bot stopped');
+    await p.ownerNote('The bot\'s browser is working again.');
+    await p.tick();
+    assert.equal(notifies(kit).at(-1).text, 'The bot\'s browser is working again.');
+  } finally { kit.cleanup(); }
+});
