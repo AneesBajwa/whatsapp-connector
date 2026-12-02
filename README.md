@@ -118,11 +118,15 @@ In owner mode the connector lives inside your own WhatsApp account and only your
 
 **Risks.** Baileys is an unofficial client, and WhatsApp can restrict or ban a number that uses one. A dedicated number limits the damage to that number: never run bot mode on a personal or primary business line. Keep volume human-scale; the rate limits are part of that.
 
-**Running it.** `deploy/` contains systemd units only. On macOS the listener needs a launchd plist, which this repository does not ship yet.
+**Messages the assistant starts.** `notify --jid <principal> (--text "..." | --text-file <file> | --poll-file <json>)` sends a message that answers no prompt: a reminder, an approval request, a single-choice poll. It works in bot mode only, and only to a principal's own 1:1 chat, never to a member, a group or anyone else. It is limited by a top-level `proactive` block (optional): `{ "maxPerDay": 20, "quietHours": { "start": "21:00", "end": "07:00" } }`, local time; `"quietHours": null` turns quiet hours off. During quiet hours it exits 4 and sends nothing.
+
+**An assistant that answers.** `runtime/` is a daemon that answers bot-mode prompts with Claude Code, on the machine's Claude subscription, with routines, approvals and per-chat memory: see [runtime/README.md](runtime/README.md).
+
+**Running it.** `deploy/` has systemd units for Linux. On macOS, `deploy/launchd/install-launchd.sh` installs the listener and the bot runtime as launchd agents (`--dry-run` prints the plists first).
 
 ## Commands
 
-The full usage is at the top of `bin/whatsapp-cli.cjs`. The main commands are `status`, `chats`, `read`, `search`, `download`, `send`, `reply`, `react`, `edit`, `delete`, `escalate`, `watchlist` and `delivery`. JSON goes to stdout and diagnostics go to stderr. Exit code 2 means the session isn't linked.
+The full usage is at the top of `bin/whatsapp-cli.cjs`. The main commands are `status`, `chats`, `read`, `search`, `download`, `send`, `reply`, `react`, `edit`, `delete`, `escalate`, `watchlist`, `delivery` and, in bot mode, `notify`. `send --file clip.mp4 --video` sends a playable video (without `--video`, an .mp4 goes as a file). JSON goes to stdout and diagnostics go to stderr. Exit code 2 means the session isn't linked.
 
 ## Tests
 
@@ -130,7 +134,7 @@ The full usage is at the top of `bin/whatsapp-cli.cjs`. The main commands are `s
 npm test
 ```
 
-About 305 offline tests, taking around 6 minutes (one needs root and is skipped otherwise). They use temporary folders and a stubbed WhatsApp server (`test/helpers/baileys-stub.cjs`), plus Baileys' real crypto for poll votes. They never connect to WhatsApp and never touch `auth/`.
+About 315 offline tests, taking around 6 minutes (one needs root and is skipped otherwise). They use temporary folders and a stubbed WhatsApp server (`test/helpers/baileys-stub.cjs`), plus Baileys' real crypto for poll votes. They never connect to WhatsApp and never touch `auth/`. The bot runtime has its own: `npm run test:runtime` (fake `claude`, about 35 tests).
 
 ## Runtime files (all git-ignored)
 

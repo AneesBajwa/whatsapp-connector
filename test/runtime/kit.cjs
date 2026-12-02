@@ -38,7 +38,7 @@ function createRuntimeKit({ runtime = {}, connectorConfig = BOT_CONFIG, script =
   const setScript = (s) => fs.writeFileSync(logs.script, JSON.stringify(s));
   setScript(script);
   Object.assign(process.env, { FAKE_CLAUDE_LOG: logs.claude, FAKE_CONNECTOR_LOG: logs.connector, FAKE_TOOL_LOG: logs.tool, FAKE_CLAUDE_SCRIPT: logs.script });
-  delete process.env.FAKE_CONNECTOR_FAIL;
+  for (const k of ['FAKE_CONNECTOR_FAIL', 'FAKE_CONNECTOR_QUIET', 'FAKE_CONNECTOR_READ']) delete process.env[k];
 
   let clock = Date.parse('2026-12-02T15:00:00Z');
   const lines = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);

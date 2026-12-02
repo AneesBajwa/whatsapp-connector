@@ -12,6 +12,9 @@
  *   handoff --tier <sonnet|opus> --why "<reason>"   pass the job to a stronger model
  *   send-image --file <png|jpg> [--caption "..."]   send a picture (e.g. a screenshot) to this chat
  *   send-video --file <mp4> [--caption "..."]        send a playable video to this chat
+ *   propose --to <jid> [--to-name "..."] --draft-file <file> --summary "..."   ask the principal to approve sending a message elsewhere
+ *   routine add --text-file <file> (--daily HH:MM | --weekly "mon HH:MM" | --at YYYY-MM-DDTHH:MM) [--model <tier>] [--as-is]
+ *   routine list | routine remove --id <id>      (a principal's own 1:1 chat only)
  *
  * Files named here must be inside the job folder. Output: one JSON line.
  */
@@ -19,7 +22,11 @@
 const fs = require('fs');
 const path = require('path');
 const { connectorSync } = require('../lib/connector.cjs');
-const { TIERS } = require('../lib/config.cjs');
+const crypto = require('crypto');
+const { TIERS, runtimePaths } = require('../lib/config.cjs');
+const { parseSchedule, describe } = require('../lib/routines.cjs');
+
+const JID = /^[0-9A-Za-z.:_-]+@(g\.us|s\.whatsapp\.net|lid)$/;
 
 const EMOJIS = new Set(['✅', '❌', '👍', '❤️', '😂', '🙏', '👀']);
 
@@ -78,6 +85,15 @@ function runCommand(argv, env) {
     log({ cmd, days, limit });
     return pass(cli(['read', '--jid', job.chat, '--days', String(days), '--limit', String(limit), '--cached']));
   }
+  if (cmd === 'reply' && job.kind === 'routine') {
+    if (typeof args['text-file'] !== 'string') return fail('bot-tool reply: needs --text-file <file in the job folder>');
+    const file = inside(dir, args['text-file']);
+    if (!fs.existsSync(file) || !fs.readFileSync(file, 'utf8').trim()) return fail('bot-tool reply: the answer file is missing or empty');
+    const r = cli(['notify', '--jid', job.notifyTo, '--text-file', file]);
+    log({ cmd, routine: true, file: path.basename(file), code: r.code });
+    if (r.code === 0) appendJson(path.join(dir, 'replied.json'), { at: new Date().toISOString(), id: r.json && r.json.id, text: r.json && r.json.text });
+    return pass(r);
+  }
   if (cmd === 'reply') {
     if (!job.promptId) return fail('bot-tool reply: this job has no prompt to answer');
     if (typeof args['text-file'] !== 'string') return fail('bot-tool reply: needs --text-file <file in the job folder>');
@@ -119,6 +135,64 @@ function runCommand(argv, env) {
     log({ cmd, file: path.basename(file), code: r.code });
     return pass(r);
   }
+  if (cmd === 'propose') {
+    if (job.kind === 'routine') return fail('bot-tool propose: not available in a routine');
+    if (typeof args.to !== 'string' || !JID.test(args.to)) return fail('bot-tool propose: --to must be a chat id like 14165550123@s.whatsapp.net or 120363...@g.us');
+    if (args.to === job.chat) return fail('bot-tool propose: that is this chat; just reply');
+    if (typeof args['draft-file'] !== 'string') return fail('bot-tool propose: needs --draft-file <file in the job folder>');
+    const file = inside(dir, args['draft-file']);
+    const draft = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim() : '';
+    if (!draft) return fail('bot-tool propose: the draft file is missing or empty');
+    if (draft.length > 3000) return fail('bot-tool propose: the draft is over 3000 characters');
+    const summary = typeof args.summary === 'string' ? args.summary.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+    if (!summary) return fail('bot-tool propose: needs --summary "<one line: what this is>"');
+    if (fs.existsSync(path.join(dir, 'proposal.json'))) return fail('bot-tool propose: one proposal per job');
+    const toName = typeof args['to-name'] === 'string' ? args['to-name'].replace(/\s+/g, ' ').trim().slice(0, 60) : null;
+    fs.writeFileSync(path.join(dir, 'proposal.json'), JSON.stringify({ to: args.to, toName, summary, draft }), { mode: 0o600 });
+    log({ cmd, to: args.to });
+    return { exit: 0, out: { proposed: true, note: 'After this run the principal is shown the draft and asked to approve it. Nothing is sent until they do. Tell the sender it is waiting for approval; do not promise to report back (you will not hear the outcome).' } };
+  }
+  if (cmd === 'routine') {
+    const sub = args._[1];
+    if (!job.principal) return fail('bot-tool routine: only in a principal\'s own 1:1 chat');
+    const owner = job.principal.number;
+    const opsFile = path.join(dir, 'routine-ops.json');
+    const ops = fs.existsSync(opsFile) ? JSON.parse(fs.readFileSync(opsFile, 'utf8')) : [];
+    const existing = () => {
+      const file = runtimePaths(job.root).routines;
+      const all = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
+      return all.filter((r) => r.owner === owner);
+    };
+    if (sub === 'list') {
+      return { exit: 0, out: { routines: existing().map((r) => ({ id: r.id, when: describe(r.schedule), next: new Date(r.nextDue).toString(), text: r.text, model: r.tier || 'chosen per run', asIs: !!r.asIs })), pendingThisRun: ops } };
+    }
+    if (sub === 'remove') {
+      if (typeof args.id !== 'string' || !existing().some((r) => r.id === args.id)) return fail('bot-tool routine remove: no routine with that --id for this person (see routine list)');
+      ops.push({ op: 'remove', id: args.id, owner });
+      fs.writeFileSync(opsFile, JSON.stringify(ops, null, 2), { mode: 0o600 });
+      log({ cmd: 'routine remove', id: args.id });
+      return { exit: 0, out: { removed: args.id, note: 'Removed when this run ends.' } };
+    }
+    if (sub === 'add') {
+      const parsed = parseSchedule({ at: args.at, daily: args.daily, weekly: args.weekly });
+      if (parsed.error) return fail(`bot-tool routine add: ${parsed.error}`);
+      if (args.model !== undefined && !TIERS.includes(args.model)) return fail(`bot-tool routine add: --model must be one of ${TIERS.join(', ')}`);
+      if (typeof args['text-file'] !== 'string') return fail('bot-tool routine add: needs --text-file <file with the task>');
+      const file = inside(dir, args['text-file']);
+      const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim() : '';
+      if (!text || text.length > 1000) return fail('bot-tool routine add: the task must be 1-1000 characters');
+      if (existing().length + ops.filter((o) => o.op === 'add').length >= 20) return fail('bot-tool routine add: this person already has 20 routines');
+      const id = `r${crypto.randomBytes(3).toString('hex')}`;
+      ops.push({
+        op: 'add', schedule: parsed.schedule,
+        routine: { id, owner, ownerName: job.principal.name, chat: job.chat, notifyTo: owner, schedule: parsed.schedule, text, tier: args.model || null, asIs: !!args['as-is'] },
+      });
+      fs.writeFileSync(opsFile, JSON.stringify(ops, null, 2), { mode: 0o600 });
+      log({ cmd: 'routine add', id });
+      return { exit: 0, out: { added: id, when: describe(parsed.schedule), note: 'Saved when this run ends. Tell the person when it will run.' } };
+    }
+    return fail('bot-tool routine: add, list or remove');
+  }
   if (cmd === 'handoff') {
     const tier = args.tier;
     const cur = TIERS.indexOf(job.tier);
@@ -130,7 +204,7 @@ function runCommand(argv, env) {
     log({ cmd, tier });
     return { exit: 0, out: { handedOff: true, tier, note: 'Stop now: the stronger model takes over and answers.' } };
   }
-  return fail(`bot-tool: unknown command "${cmd || ''}". Commands: read, reply, react, download, send-image, send-video, handoff`);
+  return fail(`bot-tool: unknown command "${cmd || ''}". Commands: read, reply, react, download, send-image, send-video, propose, routine, handoff`);
 }
 
 if (require.main === module) {

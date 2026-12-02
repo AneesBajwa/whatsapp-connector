@@ -32,11 +32,17 @@ Each run is `claude -p` with `--restricted --strict-mcp-config --disable-slash-c
 | sonnet | a link, or words about a website | + the browser |
 | opus | a work chat (`workChats`), a document, "think harder" | + the browser, WebSearch, WebFetch |
 
-A run can hand the job to a stronger tier (`maxHandoffs`). The **job tool** (`runtime/bin/bot-tool.cjs`) is the only command a run may execute; it is pinned to the job's chat and prompt (no chat argument exists): `read`, `reply`, `react`, `download`, `send-image`, `send-video`, `handoff`. Files it takes must be in the job folder.
+A run can hand the job to a stronger tier (`maxHandoffs`). The **job tool** (`runtime/bin/bot-tool.cjs`) is the only command a run may execute; it is pinned to the job's chat and prompt (no chat argument exists): `read`, `reply`, `react`, `download`, `send-image`, `send-video`, `handoff`, `propose`, `routine`. Files it takes must be in the job folder.
 
 **The browser** is agent-browser's MCP server behind `runtime/bin/browser-mcp.cjs`, which lists only safe tools, refuses launcher arguments (`extraArgs`), other sessions, JavaScript eval and anything but http(s) addresses, and writes screenshots only into the job folder. Browser runs go one at a time; logins persist in `runtime-data/browser-profile/`.
 
 **Memory**: `runtime-data/memory/<chat>/notes.md` and `prefs.md` (the model keeps them), and `log/<day>.md` (one line per job, written by the runtime). Every run of that chat reads them.
+
+**Approvals**: a run never messages another chat itself. `bot-tool propose --to <chat> --draft-file ... --summary ...` leaves a draft; after the run, the runtime saves a copy of it and shows it to the principal (`notify`), with a poll: Send it / Edit it first / Skip for now. A vote, or a typed `1`/`2`/`3` (or "send it", "edit", "skip") in the principal's chat, settles it with no model call. "Send it" sends exactly the saved copy; "Edit it first" hands the principal's next message the draft to rework. One reminder after `followUpHours`; unanswered after `pendingHours`, it expires.
+
+**Routines** (a principal's own 1:1 chat): `bot-tool routine add --text-file task.txt --daily 07:30 | --weekly "mon 07:30" | --at 2026-12-03T07:30 [--model sonnet] [--as-is]`, `routine list`, `routine remove`. When due (local time, never in quiet hours), it runs as a job whose reply goes to the principal with `notify`; `--as-is` sends the text itself with no model. A routine missed while the runtime was down runs once, with no catching up.
+
+**Follow-ups**: a request that failed even after its retry gets one note to the principal after `followUpHours`.
 
 **Voice notes**: set `transcribe.command`, an argv with `{file}` (e.g. a whisper.cpp command); its output becomes `transcript-<id>.txt` in the job folder. With none set, the run is told it cannot hear the note and asks for text.
 
@@ -46,6 +52,7 @@ A run can hand the job to a stronger tier (`maxHandoffs`). The **job tool** (`ru
 - A run that fails is retried once (`maxAttempts`), then the sender gets `fallbackText` (no model).
 - A usage-limit message from Claude pauses every run for `usageBackoffMinutes`; nothing is lost.
 - `runsPerDay` per tier; over it, the sender gets `capText`.
+- Messages the runtime starts itself (approvals, routines, follow-ups) go through the connector's `notify`, so its `proactive` limits apply (daily cap, quiet hours).
 - Logs: `runtime-data/runs.log` (one line per run), `runtime-data/events.log` (lifecycle events, alerts), and each job folder (`claude-result.json`, `tool.log`).
 
 ## Tests

@@ -70,7 +70,16 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     ensureDir(dir);
     const file = path.join(dir, `fixed-${Date.now()}.txt`);
     fs.writeFileSync(file, text, { mode: 0o600 });
+    if (job.kind === 'routine') return cli(['notify', '--jid', job.notifyTo, '--text-file', file]);
     return cli(['reply', '--jid', job.chat, '--id', job.promptId, '--text-file', file]);
+  }
+
+  /** What a job asks: its request file, or for a routine, the routine's text. */
+  function requestOf(job) {
+    if (job.kind === 'routine') {
+      return { kind: 'routine', promptText: job.text, attachments: [], from: `${job.principalName} (routine)`, chat: job.chat, id: null };
+    }
+    return readRequest(job.requestFile);
   }
 
   function held() {
@@ -127,7 +136,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
 
   function usesBrowser(job) {
     if (!config.browser.enabled) return false;
-    try { return route({ job, request: readRequest(job.requestFile), config }).tier !== 'haiku'; } catch { return false; }
+    try { return route({ job, request: requestOf(job), config }).tier !== 'haiku'; } catch { return false; }
   }
 
   function start(batch, browser = false) {
@@ -162,7 +171,13 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
         fs.copyFileSync(src, dest);
       }
     };
-    copyReq(primary, 'request.md');
+    if (primary.kind === 'routine') {
+      fs.writeFileSync(path.join(dir, 'request.md'), [
+        `# Routine for ${primary.principalName}`, '',
+        `${primary.principalName} set this up to run on a schedule, and it is due now. Do what it says. Your reply (the job tool's reply) is sent to ${primary.principalName}'s chat as a new message; there is no message to quote or react to.`, '',
+        '## Routine', ...String(primary.text).split('\n').map((l) => `> ${l}`), '',
+      ].join('\n'), { mode: 0o600 });
+    } else copyReq(primary, 'request.md');
     const siblingNames = siblings.map((s, i) => { const n = `earlier-${i + 1}.md`; copyReq(s, n); return n; });
     return { dir, siblingNames };
   }
@@ -190,12 +205,23 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       for (const s of siblings) await cli(['react', '--jid', s.chat, '--id', s.promptId, '--emoji', '✅']);
     } catch (e) { log(`fallback reply failed: ${e.message}`); }
     for (const j of [primary, ...siblings]) queue.remove(j.key);
-    if (hooks.onUnfinished) hooks.onUnfinished({ job: primary, tier: base.tier });
+    if (hooks.onUnfinished) {
+      let request = null;
+      try { request = requestOf(primary); } catch { /* gone */ }
+      hooks.onUnfinished({ job: primary, tier: base.tier, request });
+    }
     logRun({ ...base, outcome: 'failed', attempts, fallbackCode: fixed.code });
   }
 
   async function runBatchInner(primary, siblings) {
-    const request = readRequest(primary.requestFile);
+    const request = requestOf(primary);
+    // A typed answer to an approval ("1", "send it") is settled here, with no model.
+    const settled = hooks.intercept ? await hooks.intercept({ primary, siblings, request }) : null;
+    if (settled) {
+      for (const j of [primary, ...siblings]) queue.remove(j.key);
+      logRun({ key: primary.key, ...settled });
+      return;
+    }
     const { tier, why } = route({ job: primary, request, config });
     if (usage()[tier] >= config.runsPerDay[tier]) {
       const r = await replyFixed(primary, config.capText, path.join(paths.data, 'fixed'));
@@ -207,17 +233,20 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     countRun(tier); // before any await: two chats starting together must not both slip under the cap
     const { dir, siblingNames } = prepareJobDir(primary, siblings, tier);
     const memoryDir = memory.ensureChat(paths.memory, primary.chat);
-    const { transcripts, unheard } = await transcribeJob({ dir, requests: [primary, ...siblings], config, log });
+    const { transcripts, unheard } = primary.kind === 'routine' ? { transcripts: [], unheard: [] }
+      : await transcribeJob({ dir, requests: [primary, ...siblings], config, log });
+    const extra = hooks.prepare ? hooks.prepare({ dir, primary, request }) : { notes: '', principal: null };
     const jobFile = {
       chat: primary.chat, promptId: primary.promptId, siblings: siblings.map((s) => s.promptId),
       connectorCommand: config.connector.command, root, tier, hops: primary.hops || 0, maxHandoffs: config.maxHandoffs,
-      kind: primary.kind, memoryDir,
+      kind: primary.kind, memoryDir, principal: extra.principal || null, notifyTo: primary.notifyTo || null,
     };
     fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(jobFile, null, 2), { mode: 0o600 });
     const instructionsFile = path.join(dir, 'instructions.md');
     fs.writeFileSync(instructionsFile, renderInstructions({
       assistant: connectorConfig.assistantName, tier, siblings: siblingNames, transcripts, unheard,
-      canHandOff: (primary.hops || 0) < config.maxHandoffs, memoryDir,
+      canHandOff: (primary.hops || 0) < config.maxHandoffs, memoryDir, notes: extra.notes,
+      routine: primary.kind === 'routine', principal: !!extra.principal,
     }), { mode: 0o600 });
     const browser = tier !== 'haiku' && config.browser.enabled
       ? writeBrowserMcp(dir, config.browser, { AGENT_BROWSER_PROFILE: paths.browserProfile, AGENT_BROWSER_SESSION: 'bot-runtime' }) : null;
@@ -230,7 +259,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     const replies = readJson(path.join(dir, 'replied.json'), []);
     const reacted = readJson(path.join(dir, 'reacted.json'), {}).emoji === '✅';
     const handoff = readJson(path.join(dir, 'handoff.json'), null);
-    const status = requestStatus(primary.requestFile);
+    const status = primary.kind === 'routine' ? null : requestStatus(primary.requestFile);
     const base = { key: primary.key, tier, why, ms: r.ms, code: r.code, timedOut: r.timedOut, cost: r.result && r.result.total_cost_usd };
 
     if (r.usageLimited && !replies.length) {
@@ -240,7 +269,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       logRun({ ...base, outcome: 'usage-limit' });
       return;
     }
-    if (handoff && !replies.length && status === 'pending') {
+    if (handoff && !replies.length && (status === 'pending' || primary.kind === 'routine')) {
       const next = { ...primary, tier: handoff.tier, hops: (primary.hops || 0) + 1, batchKeys: siblings.map((s) => s.key), handoffWhy: handoff.why };
       queue.save(next);
       logRun({ ...base, outcome: 'handed-off', to: handoff.tier });
@@ -251,6 +280,9 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
         for (const s of siblings) await cli(['react', '--jid', s.chat, '--id', s.promptId, '--emoji', '✅']);
       }
       for (const j of [primary, ...siblings]) queue.remove(j.key);
+      if (hooks.afterRun) {
+        try { await hooks.afterRun({ dir, primary, request }); } catch (e) { log(`after run: ${e.stack || e.message}`); }
+      }
       memory.logJob(paths.memory, primary.chat, {
         at: now(), from: request.from, prompt: [...siblings.map((s) => readRequest(s.requestFile).promptText), request.promptText].join('\n'),
         reply: replies.map((x) => x.text).filter(Boolean).join('\n') || (reacted ? '(closed with ✅, no reply)' : '(no reply)'), tier,
