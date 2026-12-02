@@ -84,3 +84,77 @@ test('real connector: a prompt is read, answered in its chat with the quote, and
     kit.cleanup();
   }
 });
+
+test('real connector: merged messages, a proposal shown with notify (text + poll), and a typed "1" that sends exactly the draft', async () => {
+  const SUPPLIER = '14165559999@s.whatsapp.net';
+  const kit = createKit({ creds: QR_LINKED, config: { ...CONFIG, proactive: { quietHours: null } } });
+  const listener = kit.startListener({ sim: {} });
+  const saved = { ...process.env };
+  const { createProactive } = require('../../runtime/lib/proactive.cjs');
+  const { createQueue } = require('../../runtime/lib/queue.cjs');
+  const { connector } = require('../../runtime/lib/connector.cjs');
+  try {
+    await waitUntil(async () => kit.exists('listener.sock') && (await cliAsync(kit, ['status'])).result?.connected === true,
+      { what: 'listener to connect', timeout: 10000 });
+    const requestFile = (id) => (kit.exists('requests') ? fs.readdirSync(kit.path('requests')).find((f) => f.endsWith(`-${id}.md`)) : null);
+    kit.queue([dm(MIKE_PN, 'M1', 'about the concrete order'), dm(MIKE_PN, 'M2', 'ask supplier co for 40 bags thursday 7am')]);
+    await waitUntil(() => requestFile('M1') && requestFile('M2'), { what: 'request files' });
+
+    const script = kit.path('script.json');
+    fs.writeFileSync(script, JSON.stringify({ runs: [{ steps: [
+      { write: { 'draft.txt': 'Hi, please deliver 40 bags of concrete Thursday 7am. Thanks, Acme', 'a.txt': 'Waiting for your OK on the supplier message.' } },
+      { tool: ['propose', '--to', SUPPLIER, '--to-name', 'Supplier Co', '--draft-file', 'draft.txt', '--summary', 'Concrete order'] },
+      { tool: ['reply', '--text-file', 'a.txt'] },
+    ] }] }));
+    Object.assign(process.env, {
+      WA_SIM: '{}', WA_SIM_LOG: kit.path('sim.log'), WA_SIM_QUEUE: kit.path('sim-queue'),
+      FAKE_CLAUDE_SCRIPT: script, FAKE_TOOL_LOG: kit.path('tool.log'), FAKE_CLAUDE_LOG: kit.path('claude.log'),
+    });
+    fs.writeFileSync(kit.path('runtime-config.json'), JSON.stringify({
+      claude: { command: [process.execPath, path.join(__dirname, 'fake-claude.cjs')] },
+      connector: { command: [process.execPath, kit.path('bin/whatsapp-cli.cjs')] },
+      mergeWindowSeconds: 0,
+    }));
+    const connectorConfig = loadConfig(kit.dir);
+    const config = loadRuntimeConfig(kit.dir, connectorConfig);
+    const p = createProactive({
+      root: kit.dir, config, connectorConfig, cli: (a) => connector(config.connector.command, a, { cwd: kit.dir }), queue: createQueue(runtimePaths(kit.dir).queue),
+    });
+    const engine = createEngine({ root: kit.dir, config, connectorConfig, hooks: p.hooks });
+    for (const id of ['M1', 'M2']) wake({ root: kit.dir, file: kit.path(`requests/${requestFile(id)}`), kind: 'question' });
+    engine.tick();
+    await engine.idle();
+
+    // M2 got the reply; M1, merged into it, was marked ✅ and its request file says answered.
+    const texts = () => kit.sends().filter((s) => s.content.text !== undefined);
+    assert.equal(texts()[0].quoted.id, 'M2');
+    assert.ok(kit.sends().some((s) => s.content.react && s.content.react.text === '✅' && s.content.react.key.id === 'M1'));
+    assert.match(fs.readFileSync(kit.path(`requests/${requestFile('M1')}`), 'utf8'), /^Status: answered/m);
+    // The draft went to Mike with notify (prefix, no quote), then the poll.
+    const shown = texts().find((s) => /asked me to send this to Supplier Co/.test(s.content.text));
+    assert.equal(shown.jid, MIKE_PN);
+    assert.equal(shown.quoted, undefined);
+    assert.match(shown.content.text, /^Acme: Mike asked me to send this to Supplier Co/);
+    const poll = kit.sends().find((s) => s.content.poll);
+    assert.deepEqual(poll.content.poll.values, ['Send it', 'Edit it first', 'Skip for now']);
+    assert.equal(kit.sends().filter((s) => s.jid === SUPPLIER).length, 0, 'nothing to the supplier yet');
+
+    kit.queue([dm(MIKE_PN, 'M3', '1')]);
+    await waitUntil(() => requestFile('M3'), { what: 'answer request file' });
+    wake({ root: kit.dir, file: kit.path(`requests/${requestFile('M3')}`), kind: 'question' });
+    engine.tick();
+    await engine.idle();
+    const out = kit.sends().filter((s) => s.jid === SUPPLIER);
+    assert.equal(out.length, 1);
+    assert.equal(out[0].content.text, 'Hi, please deliver 40 bags of concrete Thursday 7am. Thanks, Acme', 'exactly the approved text');
+    const confirm = texts().at(-1);
+    assert.equal(confirm.quoted.id, 'M3');
+    assert.match(confirm.content.text, /Sent to Supplier Co\./);
+    assert.equal(fs.readFileSync(kit.path('claude.log'), 'utf8').trim().split('\n').length, 1, 'the "1" needed no model run');
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+    await listener.stop();
+    kit.cleanup();
+  }
+});
