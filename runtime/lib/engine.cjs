@@ -582,6 +582,15 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     }
     const steered = run.steers.map((s) => s.job);
     const finish = async (label) => { if (progress) { try { await progress.stop(label); } catch (e) { log(`progress: ${e.message}`); } } };
+    const interrupted = shuttingDown && !run.stopJob && !readJson(path.join(dir, 'replied.json'), []).length && readJson(path.join(dir, 'reacted.json'), {}).emoji !== '✅';
+    if (interrupted) {
+      // The runtime is stopping (a restart): the job stays queued and starts over on the next start, with its prompt
+      // still open. Its claude process was ended with the runtime: one left running would answer the prompt behind
+      // the new runtime's back (seen live: a rerun then could not post progress to the answered prompt).
+      // Bookkeeping first, synchronously: launchd ends the runtime a few seconds after SIGTERM (seen live: ~5 s).
+      countRun(tier, -1); // the rerun counts, not this one
+      logRun({ key: primary.key, tier, why, ms: r.ms, outcome: 'interrupted' });
+    }
     if (browserMode === 'isolated') await closeBrowser();
     if (view) liveView.close(view.token);
     if (browserMode === 'chrome') {
@@ -595,6 +604,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
         if (config.browser.chrome.keepOpen && browserChrome.ensureTab) await browserChrome.ensureTab();
       } catch (e) { log(`chrome cleanup: ${e.message}`); }
     }
+    if (interrupted) { await finish('↻ Interrupted by a restart; starting over'); return; } // its tab is closed above
     // A Remote Control session the run asked for (bot-tool code): started now, its link sent to the chat.
     const rcReq = readJson(path.join(dir, 'code-request.json'), null);
     if (rcReq && remote && jobFile.canCode) {
@@ -628,15 +638,6 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       }
       for (const j of [primary, run.stopJob, ...siblings, ...steered]) queue.remove(j.key);
       logRun({ ...base, outcome: 'stopped' });
-      return;
-    }
-    if (shuttingDown && !replies.length && !reacted) {
-      // The runtime is stopping (a restart): the job stays queued and starts over on the next start, with its prompt
-      // still open. Its claude process was ended with the runtime: one left running would answer the prompt behind
-      // the new runtime's back (seen live: a rerun then could not post progress to the answered prompt).
-      await finish('↻ Interrupted by a restart; starting over');
-      countRun(tier, -1); // the rerun counts, not this one
-      logRun({ ...base, outcome: 'interrupted' });
       return;
     }
     if (r.usageLimited && !replies.length) {
