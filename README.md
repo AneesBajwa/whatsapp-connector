@@ -130,6 +130,13 @@ In owner mode the connector lives inside your own WhatsApp account and only your
 
 **Running it.** `deploy/` has systemd units for Linux. On macOS, `deploy/launchd/install-launchd.sh` installs the listener and the bot runtime as launchd agents (`--dry-run` prints the plists first).
 
+**Leaving self-test: a real number (needs the owner).** The bot can't do this part itself. The owner needs a second WhatsApp account (a second SIM or eSIM, or a WhatsApp Business number) that is the bot, with their own number as the principal:
+1. Install WhatsApp (or WhatsApp Business) for the new number on a phone and finish its sign-up. The connector links as a device of that account, not the phone app itself.
+2. Stop the services (`deploy/launchd/install-launchd.sh --uninstall`), move the old `auth/` folder aside, and pair the new account: `node bin/whatsapp-cli.cjs pair` (or `pair-qr`), scanning from that phone's Linked devices.
+3. In `muse-config.json` set `bot.selfTest: false` and list the owner's own number as `role: "principal"` (members as `"member"`).
+4. Reinstall the services. From the owner's phone, message the bot's number: the reply should come from the bot in that 1:1 chat. Then try a group with `@<triggerWord>`.
+5. Only now can auto-sent messages to other people and real poll taps be checked live (self-test lets nothing out of the own chat).
+
 ## Commands
 
 The full usage is at the top of `bin/whatsapp-cli.cjs`. The main commands are `status`, `chats`, `read`, `search`, `download`, `send`, `reply`, `react`, `edit`, `delete`, `escalate`, `watchlist`, `delivery` and, in bot mode, `notify`. `send --file clip.mp4 --video` sends a playable video (without `--video`, an .mp4 goes as a file). JSON goes to stdout and diagnostics go to stderr. Exit code 2 means the session isn't linked.

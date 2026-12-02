@@ -1,7 +1,13 @@
 {
   "claude": {
-    "command": ["claude"],
-    "models": { "haiku": "haiku", "sonnet": "sonnet", "opus": "opus" }
+    "command": [
+      "claude"
+    ],
+    "models": {
+      "haiku": "haiku",
+      "sonnet": "sonnet",
+      "opus": "opus"
+    }
   },
   "maxConcurrentRuns": 2,
   "runTimeoutSeconds": 900,
@@ -9,16 +15,60 @@
   "maxHandoffs": 2,
   "maxAttempts": 2,
   "usageBackoffMinutes": 30,
-  "runsPerDay": { "haiku": 300, "sonnet": 60, "opus": 30 },
+  "runsPerDay": {
+    "haiku": 300,
+    "sonnet": 60,
+    "opus": 30
+  },
   "workChats": [],
   "browser": {
     "enabled": true,
-    "command": ["agent-browser", "mcp"],
+    "command": [
+      "agent-browser",
+      "mcp"
+    ],
     "mode": "chrome",
     "who": "principal-dm",
-    "chrome": { "port": 9340, "userDataDir": null, "launch": null }
+    "chrome": {
+      "port": 9340,
+      "userDataDir": null,
+      "launch": null
+    },
+    "maxConcurrent": 3
   },
-  "transcribe": { "command": null, "timeoutSeconds": 120 },
+  "transcribe": {
+    "command": null,
+    "timeoutSeconds": 120
+  },
   "pendingHours": 24,
-  "followUpHours": 4
+  "followUpHours": 4,
+  "parallel": true,
+  "keepAwake": true,
+  "approvals": {
+    "mode": "auto",
+    "check": {
+      "enabled": true,
+      "command": [
+        "claude"
+      ],
+      "model": "haiku",
+      "timeoutSeconds": 45
+    },
+    "alwaysOk": []
+  },
+  "connectors": {
+    "enabled": false
+  },
+  "liveView": {
+    "enabled": false,
+    "port": 9355,
+    "intervalSeconds": 2
+  },
+  "remoteControl": {
+    "enabled": false,
+    "repos": {},
+    "permissionMode": "default",
+    "maxSessions": 2,
+    "maxHours": 4
+  }
 }
