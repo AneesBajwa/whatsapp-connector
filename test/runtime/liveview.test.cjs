@@ -85,3 +85,30 @@ test('progress: with a live view the first status line (with the link) goes out 
   } finally { await pr.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+
+test('progress: the live link is sent once per task: status lines after a screenshot leave it out, and its message says ended at the end', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvp-'));
+  fs.mkdirSync(path.join(dir, 'shots'));
+  const sent = [];
+  let n = 0;
+  let t = 0;
+  const cli = async (args) => { sent.push(args); n += 1; return { code: 0, json: { id: `M${n}` } }; };
+  const view = 'http://100-1-2-3.sslip.io:9355/v/abc';
+  const pr = createProgress({ job: { chat: '1@s.whatsapp.net', promptId: 'P1' }, dir, settings: { firstAfterSeconds: 0, intervalSeconds: 1 }, cli, now: () => t, shots: true, view });
+  const shot = (i) => { fs.writeFileSync(path.join(dir, 'shots', `${i}.png`), 'PNG'); fs.appendFileSync(path.join(dir, 'progress.jsonl'), `${JSON.stringify({ type: 'shot', file: `shots/${i}.png`, url: `https://example.com/${i}` })}\n`); };
+  try {
+    pr.note('Opening example.com');
+    pr.start();
+    await new Promise((r) => setTimeout(r, 1700)); // first status line, with the link
+    for (const i of [1, 2]) { shot(i); t += 5000; pr.note(`Step ${i}`); await new Promise((r) => setTimeout(r, 1700)); }
+    t += 5000;
+    await pr.stop();
+    const news = sent.filter((a) => a.includes('--text') && !a.includes('--edit')).map((a) => a[a.indexOf('--text') + 1]);
+    assert.ok(news.length >= 2, 'a new status line after the screenshot');
+    assert.equal(news.filter((x) => x.includes(view)).length, 1, 'the link is in one message only');
+    const edits = sent.filter((a) => a.includes('--edit'));
+    const linkMsg = edits.find((a) => a[a.indexOf('--edit') + 1] === 'M1' && /Live view ended/.test(a[a.indexOf('--text') + 1]));
+    assert.ok(linkMsg, 'the link message is marked ended');
+    assert.ok(!sent.slice(1).some((a) => a.includes('--text') && a[a.indexOf('--text') + 1].includes(view) && a[a.indexOf('--edit') + 1] !== 'M1'), 'no other message ever carries it');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

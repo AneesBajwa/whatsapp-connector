@@ -109,6 +109,8 @@ function createProgress({ job, dir, settings, cli, now = Date.now, log = () => {
   let ended = false;
   let replied = false; // the answer is out: no new status lines (the prompt is closed)
   let failures = 0;
+  let viewMsgId = null; // the one status message that carries the live link (once per task)
+  let viewText = null;
 
   const call = async (args) => {
     const r = await cli(['progress', '--jid', job.chat, '--id', job.promptId, ...args]);
@@ -128,7 +130,9 @@ function createProgress({ job, dir, settings, cli, now = Date.now, log = () => {
 
   function render(final = null) {
     if (final) return `${final} in ${mmss(now() - started)}${total ? ` · ${total} step${total === 1 ? '' : 's'}` : ''}`;
-    return [`⏳ Working… ${mmss(now() - started)}`, ...steps.map((s) => `• ${s}`), ...(view ? ['', `👁 Watch live:\n${view}`] : [])].join('\n');
+    // The link goes in the first status message only: later ones (after a screenshot buries it) leave it out.
+    const withView = view && (!viewMsgId || (viewMsgId === statusId && !buried));
+    return [`⏳ Working… ${mmss(now() - started)}`, ...steps.map((s) => `• ${s}`), ...(withView ? ['', `👁 Watch live:\n${view}`] : [])].join('\n');
   }
 
   /** Anything the model posted itself (a picture, a kept-open reply) sits below the status line. */
@@ -149,11 +153,14 @@ function createProgress({ job, dir, settings, cli, now = Date.now, log = () => {
     if (failures >= 3) return;
     if (statusId && !buried) {
       const r = await call(['--edit', statusId, '--text', text]);
-      if (r.code === 0) lastText = text; else failures += 1; // never a new message instead
+      if (r.code === 0) { lastText = text; if (statusId === viewMsgId) viewText = text; } else failures += 1; // never a new message instead
       return;
     }
     const r = await call(['--text', text]);
-    if (r.code === 0 && r.json && r.json.id) { statusId = r.json.id; buried = false; lastText = text; } else failures += 1;
+    if (r.code === 0 && r.json && r.json.id) {
+      statusId = r.json.id; buried = false; lastText = text;
+      if (view && !viewMsgId && text.includes(view)) { viewMsgId = statusId; viewText = text; }
+    } else failures += 1;
   }
 
   function relayShots() {
@@ -206,6 +213,10 @@ function createProgress({ job, dir, settings, cli, now = Date.now, log = () => {
       await chain;
       ended = true;
       if (statusId) await queue(async () => { await call(['--edit', statusId, '--text', render(final)]); });
+      // The link's message, when it is not the last one: the link has ended.
+      if (viewMsgId && viewMsgId !== statusId && viewText) {
+        await queue(async () => { await call(['--edit', viewMsgId, '--text', viewText.replace(/\n\n👁 Watch live:\n\S+$/, '\n\n👁 Live view ended')]); });
+      }
     },
     steps: () => [...steps],
   };
