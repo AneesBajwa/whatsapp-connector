@@ -8,7 +8,10 @@
 #
 # Paths are absolute (launchd has no shell PATH): node is resolved through
 # Volta when present, and PATH lists where node, claude and agent-browser live.
-# Logs: <connector>/logs/listener.log and logs/bot-runtime.log.
+# Logs: <connector>/logs/listener.log and logs/bot-runtime.log (the runtime
+# rotates both by size, see runtime-config.json "housekeeping").
+# ExitTimeOut 30: on stop the runtime ends its runs and waits up to 20 s for
+# them to be put back in the queue before it exits; launchd's default is 20 s.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -57,6 +60,7 @@ plist() { # label script logname
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>ThrottleInterval</key><integer>10</integer>
+  <key>ExitTimeOut</key><integer>30</integer>
   <key>Umask</key><integer>63</integer>
   <key>StandardOutPath</key><string>$ROOT/logs/$3.log</string>
   <key>StandardErrorPath</key><string>$ROOT/logs/$3.log</string>

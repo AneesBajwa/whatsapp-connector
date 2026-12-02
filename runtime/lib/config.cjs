@@ -66,6 +66,8 @@ const DEFAULTS = {
   // owner's own Google OAuth client (consent once: node runtime/bin/google-auth.cjs --client ... --token ...).
   // Same chats as connectors. Files default to runtime-data/google/client.json and token.json. Off by default.
   google: { enabled: false, clientFile: null, tokenFile: null },
+  // At start and hourly: logs over logMaxMB rotated (logKeep old copies), job folders older than jobsKeepDays removed.
+  housekeeping: { enabled: true, logMaxMB: 10, logKeep: 3, jobsKeepDays: 30 },
   // Hand-off to a real Claude Code session (claude remote-control) on a repo the owner listed
   // (repos: { "name": "/abs/folder" }, each trusted once by running `claude` there). Off by default.
   remoteControl: { enabled: false, command: ['claude'], repos: {}, permissionMode: 'default', maxSessions: 2, maxHours: 4, startTimeoutSeconds: 30 },
@@ -162,6 +164,12 @@ function loadRuntimeConfig(root, connector) {
   for (const t of c.connectors.tools) {
     if (typeof t !== 'string' || !/^mcp__claude_ai_[A-Za-z0-9_]+__(search|get|list|suggest)_[a-z_]+$/.test(t)) throw new Error(`runtime-config.json: connectors.tools: ${JSON.stringify(t)} is not a read-only claude.ai connector tool (search_/get_/list_/suggest_ only)`);
   }
+  const hk = c.housekeeping;
+  if (!isObj(hk) || typeof hk.enabled !== 'boolean') throw new Error('runtime-config.json: "housekeeping" needs enabled (true/false)');
+  posInt(hk.logMaxMB, 'housekeeping.logMaxMB');
+  posInt(hk.logKeep, 'housekeeping.logKeep');
+  posInt(hk.jobsKeepDays, 'housekeeping.jobsKeepDays');
+  if (hk.jobsKeepDays < 2) throw new Error('runtime-config.json: housekeeping.jobsKeepDays must be 2 or more');
   const g = c.google;
   if (!isObj(g) || typeof g.enabled !== 'boolean') throw new Error('runtime-config.json: "google" needs enabled (true/false)');
   for (const k of ['clientFile', 'tokenFile']) {

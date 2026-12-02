@@ -59,6 +59,15 @@
   "connectors": {
     "enabled": false
   },
+  "google": {
+    "enabled": false
+  },
+  "housekeeping": {
+    "enabled": true,
+    "logMaxMB": 10,
+    "logKeep": 3,
+    "jobsKeepDays": 30
+  },
   "liveView": {
     "enabled": false,
     "port": 9355,

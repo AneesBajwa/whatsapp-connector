@@ -24,6 +24,10 @@ listener ──request file──> runtime/bin/wake.cjs ──> runtime-data/que
 
 Pause everything: `touch runtime-data/STOP`. Remove it to resume.
 
+**A Mac mini that stays on.** `deploy/setup-mac.sh --name "Acme Assistant" --principal +15555550100 --principal-name Mike` does steps 1-5 on a fresh clone: checks the tools (node 20+, Claude Code signed in; agent-browser, Tailscale and whisper-cli optional), `npm ci`, writes `muse-config.json` (bot mode, that principal, delivery to this folder's runtime) and `runtime-config.json` from the examples (never over existing ones), and runs `--check`. Add `--pair` to link WhatsApp (scan `qr.png` from the bot's phone) and `--install` to start both services under launchd; `--check` only reports. It runs no sudo: it prints the power settings to set by hand (`sudo pmset -a sleep 0 disksleep 0 autorestart 1 womp 1`, plus automatic login so launchd starts the bot after a power cut).
+
+**Housekeeping** (`housekeeping`, on): at start and hourly, `logs/*.log` and `runtime-data/runs.log` over `logMaxMB` (10) are copied to `.1` (`logKeep` copies, 3) and emptied in place (launchd keeps writing to the same file); job folders older than `jobsKeepDays` (30, at least 2) are removed, their chats first noted in `runtime-data/seen-chats.json` so nobody is greeted as new again. Under launchd the runtime gets 30 s to stop (`ExitTimeOut`): it ends its runs, which stay queued and start over on the next start.
+
 ## What a run can do
 Each run is `claude -p` with `--restricted --strict-mcp-config --disable-slash-commands --no-session-persistence --permission-mode dontAsk`, working in its own job folder (`runtime-data/jobs/<time>-<chat>__<id>-<tier>/`), never `--dangerously-skip-permissions`:
 

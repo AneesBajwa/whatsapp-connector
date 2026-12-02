@@ -681,7 +681,8 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     // A sender's first message ever (no earlier job for this chat): a one-line hello in the answer.
     const chatPrefix = `-${String(primary.key).split('__')[0]}__`;
     let firstTime = false;
-    try { firstTime = primary.kind === 'prompt' && !isGroup(primary.chat) && !request.forwarded && !fs.readdirSync(paths.jobs).some((d) => d !== path.basename(dir) && d.includes(chatPrefix)); } catch { /* no jobs yet */ }
+    try { firstTime = primary.kind === 'prompt' && !isGroup(primary.chat) && !request.forwarded && !fs.readdirSync(paths.jobs).some((d) => d !== path.basename(dir) && d.includes(chatPrefix))
+      && !readJson(path.join(paths.data, 'seen-chats.json'), []).includes(chatPrefix.slice(1, -2)); } catch { /* no jobs yet */ }
     const welcomeNote = firstTime ? `\n## First message\nThis is the first time ${senderName(request)} has written to you. Start your reply with one short hello: you are ${connectorConfig.assistantName}, and they can write "help" any time to see what you can do. Then answer.\n` : '';
     // The owner's mail and calendar: a principal's own chat (not a forward) and their routines.
     const mailChat = !isGroup(primary.chat) && !request.forwarded && ((principalDm && isPrompt) || primary.kind === 'routine');

@@ -112,6 +112,13 @@ async function main() {
       log('keep-awake: caffeinate -is while the runtime runs');
     } catch (e) { log(`keep-awake: ${e.message}`); }
   }
+  let houseTimer = null;
+  if (config.housekeeping.enabled) {
+    const { createHousekeeping } = require('../lib/housekeeping.cjs');
+    const house = createHousekeeping({ root, paths, settings: config.housekeeping, log });
+    house.run();
+    houseTimer = setInterval(() => house.run(), 3600000);
+  }
   log(`started (pid ${process.pid}); assistant "${connectorConfig.assistantName}"; up to ${config.maxConcurrentRuns} runs at once`);
 
   let stopping = false;
@@ -132,6 +139,7 @@ async function main() {
     log(`stopping (${sig}); waiting for ${engine.running()} run(s)`);
     clearInterval(timer);
     if (keepTimer) clearInterval(keepTimer);
+    if (houseTimer) clearInterval(houseTimer);
     if (liveView) liveView.stop();
     if (remote) remote.stopAll();
     if (watcher) watcher.close();
