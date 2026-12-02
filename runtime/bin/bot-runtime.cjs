@@ -23,6 +23,7 @@ const { createChrome } = require('../lib/chrome.cjs');
 
 
 const TICK_MS = 1000;
+const KEEP_MS = 30000;
 
 async function main() {
   const root = process.env.BOT_ROOT || path.resolve(__dirname, '..', '..');
@@ -46,15 +47,33 @@ async function main() {
     if (!chrome) throw new Error('the browser is not in chrome mode (runtime-config.json "browser.mode")');
     const r = await chrome.ensure();
     if (!r.ok) throw new Error(r.why);
-    process.stdout.write(`The bot's Chrome is open (profile ${config.browser.chrome.userDataDir}, port ${config.browser.chrome.port}). Sign in to the sites it should use, in that window. Keep it open or quit it: the runtime starts it again when needed.\n`);
+    process.stdout.write(`The bot's Chrome is open (profile ${config.browser.chrome.userDataDir}, port ${config.browser.chrome.port}). Sign in to the sites it should use, in that window. While the runtime runs it keeps this Chrome open with one tab, and closes tabs left unchanged for ${config.browser.chrome.staleTabMinutes} minutes.\n`);
     return;
   }
   const paths = runtimePaths(root);
   ensureDir(paths.queue);
   const extras = createExtras({ root, config, connectorConfig, log });
   const engine = createEngine({ root, config, connectorConfig, log, hooks: extras.hooks, chrome });
+  let keepTimer = null;
   if (chrome) {
     chrome.sweepSessions().then((s) => { if (s.length) log(`chrome: ended ${s.length} leftover session(s)`); }).catch((e) => log(`chrome sweep: ${e.message}`));
+    if (config.browser.chrome.keepOpen) {
+      // The browser is always there: started now, restarted if it is quit or crashes, one tab kept open, stale tabs closed.
+      let keeping = false;
+      let lastWhy = null;
+      const keep = async () => {
+        if (keeping) return;
+        keeping = true;
+        try {
+          const r = await chrome.keep({ busy: engine.browserBusy(), staleMs: config.browser.chrome.staleTabMinutes * 60000 });
+          if (!r.ok && r.why !== lastWhy) log(`chrome keeper: ${r.why}`);
+          lastWhy = r.ok ? null : r.why;
+          if (r.closed.length) log(`chrome keeper: closed ${r.closed.length} stale tab(s)`);
+        } catch (e) { log(`chrome keeper: ${e.message}`); } finally { keeping = false; }
+      };
+      keep();
+      keepTimer = setInterval(keep, KEEP_MS);
+    }
   }
   log(`started (pid ${process.pid}); assistant "${connectorConfig.assistantName}"; up to ${config.maxConcurrentRuns} runs at once`);
 
@@ -74,6 +93,7 @@ async function main() {
     stopping = true;
     log(`stopping (${sig}); waiting for ${engine.running()} run(s)`);
     clearInterval(timer);
+    if (keepTimer) clearInterval(keepTimer);
     if (watcher) watcher.close();
     const grace = setTimeout(() => process.exit(0), 60000);
     await engine.idle();

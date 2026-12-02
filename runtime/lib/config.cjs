@@ -33,7 +33,9 @@ const DEFAULTS = {
   // "principals" (any chat where a principal asked), "everyone" (members too).
   browser: {
     enabled: true, command: ['agent-browser', 'mcp'], mode: 'chrome', who: 'principal-dm',
-    chrome: { port: 9340, userDataDir: null, launch: null },
+    // keepOpen: the runtime keeps this Chrome running with one tab open, and closes stale tabs (a page
+    // unchanged for staleTabMinutes, extra blank tabs) whenever no run is using the browser.
+    chrome: { port: 9340, userDataDir: null, launch: null, keepOpen: true, staleTabMinutes: 15 },
   },
   transcribe: { command: null, timeoutSeconds: 120 },
   // "typing..." in the chat while a run works on a prompt (connector `typing`, through the listener only).
@@ -111,6 +113,8 @@ function loadRuntimeConfig(root, connector) {
   if (!Number.isInteger(ch.port) || ch.port < 1024 || ch.port > 65535) throw new Error('runtime-config.json: "browser.chrome.port" must be a port number from 1024 to 65535');
   if (ch.userDataDir !== null && (typeof ch.userDataDir !== 'string' || !ch.userDataDir)) throw new Error('runtime-config.json: "browser.chrome.userDataDir" must be a folder path or null');
   argv(ch.launch, 'browser.chrome.launch');
+  if (typeof ch.keepOpen !== 'boolean') throw new Error('runtime-config.json: "browser.chrome.keepOpen" must be true or false');
+  posInt(ch.staleTabMinutes, 'browser.chrome.staleTabMinutes');
   ch.userDataDir = ch.userDataDir ? path.resolve(root, ch.userDataDir) : path.join(root, 'runtime-data', 'chrome-profile');
   if (c.transcribe.command !== null) {
     argv(c.transcribe.command, 'transcribe.command');

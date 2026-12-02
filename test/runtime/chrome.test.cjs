@@ -300,3 +300,91 @@ test('proxy guard: isolated mode passes results straight through; tools/list is 
     assert.deepEqual(h.toClient.at(-1).result.tools.map((t) => [t.name, Object.keys(t.inputSchema.properties)]), [['agent_browser_open', ['url']]]);
   } finally { fs.rmSync(h.dir, { recursive: true, force: true }); }
 });
+
+// ---------------------------------------------------------------- the keeper (browser always open)
+
+test('chrome.cjs keep(): starts Chrome when it is down and opens a tab when there is none', () => withFake(async ({ root }) => {
+  const port = await freePort();
+  const dir = path.join(root, 'profile');
+  const log = path.join(root, 'chrome.log');
+  process.env.FAKE_CHROME_TABS = '[]';
+  process.env.FAKE_CHROME_LOG = log;
+  try {
+    const chrome = createChrome({ port, userDataDir: dir, launch: [process.execPath, FAKE_CHROME, '--launch', '--user-data-dir={userDataDir}', '--remote-debugging-port={port}'] });
+    const r = await chrome.keep();
+    assert.deepEqual(r, { ok: true, why: null, closed: [], opened: true });
+    assert.deepEqual((await chrome.pageTargets()).map((t) => t.url), ['about:blank']);
+    assert.equal(fs.readFileSync(log, 'utf8'), 'new PUT\n', 'Chrome wants PUT for /json/new');
+    assert.deepEqual(await chrome.keep(), { ok: true, why: null, closed: [], opened: false }, 'one tab is enough');
+  } finally { delete process.env.FAKE_CHROME_TABS; delete process.env.FAKE_CHROME_LOG; }
+}));
+
+test('chrome.cjs keep(): a page unchanged for staleMs is closed, extra blanks too, never the last tab; nothing is closed while a run has the browser', () => withFake(async ({ root, start }) => {
+  const port = await freePort();
+  const dir = path.join(root, 'profile');
+  fs.mkdirSync(dir);
+  const log = path.join(root, 'chrome.log');
+  await start([`--user-data-dir=${fs.realpathSync(dir)}`, `--remote-debugging-port=${port}`], {
+    FAKE_CHROME_TABS: JSON.stringify([{ id: 'OLD', url: 'https://example.org/left-over' }, { id: 'B1', url: 'about:blank' }, { id: 'B2', url: 'chrome://newtab/' }]),
+    FAKE_CHROME_LOG: log,
+  });
+  await waitUp(port);
+  let clock = 1000000;
+  const chrome = createChrome({ port, userDataDir: dir, launch: ['false'], now: () => clock });
+  const STALE = 15 * 60000;
+  let r = await chrome.keep({ staleMs: STALE });
+  assert.deepEqual(r.closed, ['B2'], 'first look: the page is new to the keeper; the second blank goes');
+  clock += STALE;
+  r = await chrome.keep({ staleMs: STALE, busy: true });
+  assert.deepEqual(r.closed, [], 'a run has the browser: its tabs are not judged');
+  r = await chrome.keep({ staleMs: STALE });
+  assert.deepEqual(r.closed, ['OLD']);
+  assert.deepEqual((await chrome.pageTargets()).map((t) => t.id), ['B1'], 'the blank tab stays: the browser always has one');
+  clock += STALE * 4;
+  r = await chrome.keep({ staleMs: STALE });
+  assert.deepEqual(r.closed, [], 'a blank tab is never stale');
+}));
+
+test('chrome.cjs keep(): when every tab is stale a fresh blank one is opened first', () => withFake(async ({ root, start }) => {
+  const port = await freePort();
+  const dir = path.join(root, 'profile');
+  fs.mkdirSync(dir);
+  await start([`--user-data-dir=${fs.realpathSync(dir)}`, `--remote-debugging-port=${port}`], { FAKE_CHROME_TABS: JSON.stringify([{ id: 'A', url: 'https://example.org/a' }]) });
+  await waitUp(port);
+  let clock = 0;
+  const chrome = createChrome({ port, userDataDir: dir, launch: ['false'], now: () => clock });
+  await chrome.keep({ staleMs: 1000 });
+  clock = 5000;
+  const r = await chrome.keep({ staleMs: 1000 });
+  assert.deepEqual(r, { ok: true, why: null, closed: ['A'], opened: false });
+  assert.deepEqual((await chrome.pageTargets()).map((t) => t.url), ['about:blank']);
+}));
+
+test('chrome.cjs ensure(): callers at the same moment share one launch; after a failed launch none for a minute', () => withFake(async ({ root }) => {
+  const port = await freePort();
+  const dir = path.join(root, 'profile');
+  const launches = path.join(root, 'launches.log');
+  let clock = 0;
+  const chrome = createChrome({ port, userDataDir: dir, now: () => clock, launch: [process.execPath, '-e', `require('fs').appendFileSync(${JSON.stringify(launches)}, 'x')`] });
+  const [a, b] = await Promise.all([chrome.ensure({ waitMs: 500 }), chrome.ensure({ waitMs: 500 })]);
+  assert.equal(a.ok, false);
+  assert.equal(b, a, 'the second caller shares the first launch');
+  assert.equal(fs.readFileSync(launches, 'utf8'), 'x');
+  const c = await chrome.ensure({ waitMs: 500 });
+  assert.match(c.why, /trying again in 60 s/);
+  assert.equal(fs.readFileSync(launches, 'utf8'), 'x', 'no second launch within the minute');
+  clock += 61000;
+  await chrome.ensure({ waitMs: 500 });
+  assert.equal(fs.readFileSync(launches, 'utf8'), 'xx');
+}));
+
+test('chrome mode: after a run\'s cleanup the browser is left with a tab (keepOpen)', () => withKit({ runtime: { browser: CHROME() }, script: { runs: [REPLY] } }, async (kit) => {
+  const api = fakeChromeApi();
+  api.ensureTab = async () => { api.calls.push(['ensureTab']); return true; };
+  const e = kit.engine({}, { chrome: api });
+  enqueue(kit, kit.request({ chat: MIKE, id: 'K1', text: 'check https://example.com/' }));
+  kit.advance(10000);
+  await drain(kit, e);
+  assert.deepEqual(api.calls.map((c) => c[0]), ['ensure', 'cleanup', 'ensureTab']);
+  assert.equal(e.browserBusy(), false);
+}));

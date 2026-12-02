@@ -512,6 +512,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       try {
         const { closed } = await browserChrome.cleanupRun({ jobDir: dir, session });
         if (closed.length) log(`chrome: closed ${closed.length} tab(s) of ${primary.key}`);
+        if (config.browser.chrome.keepOpen && browserChrome.ensureTab) await browserChrome.ensureTab();
       } catch (e) { log(`chrome cleanup: ${e.message}`); }
     }
     fs.writeFileSync(path.join(dir, 'claude-result.json'), JSON.stringify({ code: r.code, timedOut: r.timedOut, result: r.result, stderr: r.stderr.slice(-4000) }, null, 2), { mode: 0o600 });
@@ -578,7 +579,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     while (running.size || signalling) await Promise.all([...running.values(), signalling]);
   }
 
-  return { tick, idle, held, usage, running: () => running.size, paths, chrome: browserChrome };
+  return { tick, idle, held, usage, running: () => running.size, browserBusy: () => browserRuns.size > 0, paths, chrome: browserChrome };
 }
 
 module.exports = { createEngine };
