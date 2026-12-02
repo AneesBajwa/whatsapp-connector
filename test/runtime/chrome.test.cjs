@@ -388,3 +388,48 @@ test('chrome mode: after a run\'s cleanup the browser is left with a tab (keepOp
   assert.deepEqual(api.calls.map((c) => c[0]), ['ensure', 'cleanup', 'ensureTab']);
   assert.equal(e.browserBusy(), false);
 }));
+
+// ---------------------------------------------------------------- several browser runs at once (a tab each)
+
+test('chrome mode: browser runs in different chats go at the same time, up to browser.maxConcurrent; each cleanup spares the others\' tabs', () => withKit({ runtime: { browser: CHROME({ who: 'everyone', maxConcurrent: 2 }), maxConcurrentRuns: 3 }, script: { runs: [{ sleepMs: 400, ...REPLY }] } }, async (kit) => {
+  const api = fakeChromeApi();
+  const seen = [];
+  api.cleanupRun = async (a) => { seen.push({ dir: a.jobDir, keep: [...a.keep], othersActive: a.othersActive }); return { closed: [] }; };
+  const e = kit.engine({}, { chrome: api });
+  enqueue(kit, kit.request({ chat: MIKE, id: 'M1', text: 'check https://example.com/a' }));
+  enqueue(kit, kit.request({ chat: SARA, id: 'S1', text: 'check https://example.com/b', from: SARA_FROM }));
+  enqueue(kit, kit.request({ chat: GROUP, id: 'G1', text: '@agent check https://example.com/c', from: 'Mike (allowed sender, principal) <14165550123@s.whatsapp.net>' }));
+  kit.advance(10000);
+  const first = e.tick();
+  assert.equal(first.length, 2, 'two browser runs at once; the third waits for a free slot');
+  // The first run's tabs, as the proxy records them, while both work.
+  await new Promise((r) => setTimeout(r, 150));
+  const dirs = fs.readdirSync(kit.paths.jobs).map((d) => path.join(kit.paths.jobs, d));
+  for (const [i, d] of dirs.entries()) fs.writeFileSync(path.join(d, 'browser-targets.json'), JSON.stringify([`TAB${i}`]));
+  await e.idle();
+  await drain(kit, e);
+  assert.equal(kit.claudeCalls().length, 3);
+  const firstDone = seen[0];
+  assert.equal(firstDone.othersActive, true, 'the other run was still at work');
+  assert.equal(firstDone.keep.length, 1, 'its tab is spared');
+  assert.ok(!firstDone.keep.includes(JSON.parse(fs.readFileSync(path.join(firstDone.dir, 'browser-targets.json'), 'utf8'))[0]), 'never its own');
+  assert.deepEqual(seen.at(-1), { ...seen.at(-1), othersActive: false, keep: [] }, 'the last one alone');
+}));
+
+test('chrome.cjs: cleanupRun never closes a tab of another run, and leaves a new blank to the keeper while others work', () => withFake(async ({ root, start }) => {
+  const port = await freePort();
+  const dir = path.join(root, 'profile');
+  fs.mkdirSync(dir);
+  await start([`--user-data-dir=${fs.realpathSync(dir)}`, `--remote-debugging-port=${port}`], {
+    FAKE_CHROME_TABS: JSON.stringify([{ id: 'KEEPER', url: 'chrome://newtab/' }, { id: 'MINE', url: 'https://example.com/a' }, { id: 'THEIRS', url: 'https://example.com/b' }, { id: 'BLANK', url: 'about:blank' }]),
+  });
+  await waitUp(port);
+  const job = path.join(root, 'job');
+  fs.mkdirSync(job);
+  fs.writeFileSync(path.join(job, 'browser-targets.json'), JSON.stringify(['MINE', 'THEIRS']));
+  fs.writeFileSync(path.join(job, 'browser-before.json'), JSON.stringify([{ id: 'KEEPER', url: 'chrome://newtab/' }]));
+  const chrome = createChrome({ port, userDataDir: dir, browserCommand: [process.execPath, '-e', 'process.exit(0)', 'mcp'] });
+  const r = await chrome.cleanupRun({ jobDir: job, session: 'bot-0123456789', keep: new Set(['THEIRS']), othersActive: true });
+  assert.deepEqual(r.closed, ['MINE']);
+  assert.deepEqual((await chrome.pageTargets()).map((t) => t.id), ['KEEPER', 'THEIRS', 'BLANK']);
+}));

@@ -59,7 +59,11 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
   }) : null;
   const queue = createQueue(paths.queue);
   const running = new Map(); // job key -> promise
-  const browserRuns = new Set(); // keys of runs that have the browser (one Chrome profile: one at a time)
+  // Keys of runs that have the browser. Chrome mode: up to browser.maxConcurrent, each in a tab of its own;
+  // isolated mode: one (agent-browser's own profile is one session).
+  const browserRuns = new Set();
+  const browserCap = chromeMode ? config.browser.maxConcurrent : 1;
+  const browserDirs = new Map(); // key -> job folder of a chrome run in progress (its tabs: browser-targets.json)
   const runningChats = new Set();
   const inFlight = new Set();
   const active = new Map(); // chat -> the steerable run working on it
@@ -267,7 +271,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
         batch = [live[0]];
       }
       const browser = usesBrowser(batch[0]);
-      if (browser && browserRuns.size) continue;
+      if (browser && browserRuns.size >= browserCap) continue;
       started.push(start(batch, browser));
     }
     return started;
@@ -493,6 +497,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       noBrowserWhy = config.browser.enabled ? 'the browser is only for the owner\'s own requests' : null;
     }
     if (session) {
+      browserDirs.set(primary.key, dir);
       jobFile.browser = { mode: 'chrome', session, port: config.browser.chrome.port };
       fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(jobFile, null, 2), { mode: 0o600 });
     }
@@ -531,7 +536,11 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     if (browserMode === 'isolated') await closeBrowser();
     if (browserMode === 'chrome') {
       try {
-        const { closed } = await browserChrome.cleanupRun({ jobDir: dir, session });
+        // Tabs of the runs still working are never closed by this one.
+        const others = [...browserDirs].filter(([k]) => k !== primary.key).map(([, d]) => d);
+        browserDirs.delete(primary.key);
+        const keep = new Set(others.flatMap((d) => readJson(path.join(d, 'browser-targets.json'), [])));
+        const { closed } = await browserChrome.cleanupRun({ jobDir: dir, session, keep, othersActive: others.length > 0 });
         if (closed.length) log(`chrome: closed ${closed.length} tab(s) of ${primary.key}`);
         if (config.browser.chrome.keepOpen && browserChrome.ensureTab) await browserChrome.ensureTab();
       } catch (e) { log(`chrome cleanup: ${e.message}`); }

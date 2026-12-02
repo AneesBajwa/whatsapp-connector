@@ -32,7 +32,8 @@ const DEFAULTS = {
   // who: which jobs get the browser. "principal-dm" (a principal's own 1:1 chat, and their routines),
   // "principals" (any chat where a principal asked), "everyone" (members too).
   browser: {
-    enabled: true, command: ['agent-browser', 'mcp'], mode: 'chrome', who: 'principal-dm',
+    // maxConcurrent: browser runs at the same time (chrome mode; each in its own tab). Isolated mode: one.
+    enabled: true, command: ['agent-browser', 'mcp'], mode: 'chrome', who: 'principal-dm', maxConcurrent: 3,
     // keepOpen: the runtime keeps this Chrome running with one tab open, and closes stale tabs (a page
     // unchanged for staleTabMinutes, extra blank tabs) whenever no run is using the browser.
     chrome: { port: 9340, userDataDir: null, launch: null, keepOpen: true, staleTabMinutes: 15 },
@@ -113,6 +114,7 @@ function loadRuntimeConfig(root, connector) {
   if (c.browser.enabled) argv(c.browser.command, 'browser.command');
   if (!['chrome', 'isolated'].includes(c.browser.mode)) throw new Error('runtime-config.json: "browser.mode" must be "chrome" or "isolated"');
   if (!['principal-dm', 'principals', 'everyone'].includes(c.browser.who)) throw new Error('runtime-config.json: "browser.who" must be "principal-dm", "principals" or "everyone"');
+  posInt(c.browser.maxConcurrent, 'browser.maxConcurrent');
   const ch = c.browser.chrome;
   if (!Number.isInteger(ch.port) || ch.port < 1024 || ch.port > 65535) throw new Error('runtime-config.json: "browser.chrome.port" must be a port number from 1024 to 65535');
   if (ch.userDataDir !== null && (typeof ch.userDataDir !== 'string' || !ch.userDataDir)) throw new Error('runtime-config.json: "browser.chrome.userDataDir" must be a folder path or null');

@@ -10,7 +10,8 @@
  *                   (else another program owns the port: never attach).
  *                   One launch at a time; after a failed launch, none for a minute
  *   cleanupRun()    after a run: end the session, close the run's tabs (the
- *                   ones it drove and any they opened); the owner's tabs stay
+ *                   ones it drove and any they opened); the owner's tabs and
+ *                   the tabs of runs still at work (keep) stay
  *   ensureTab()     at least one tab open (a blank one when there is none)
  *   keep()          the daemon's watchdog (browser.chrome.keepOpen): Chrome
  *                   running, one tab open, and, while no run has the browser,
@@ -189,13 +190,14 @@ function createChrome({ port, userDataDir, launch = null, browserCommand = ['age
    * After a run (also after a timeout kill): end the session, then close the tabs the run drove (browser-targets.json, written
    * by the proxy) and every tab they opened. Other tabs are left alone.
    */
-  async function cleanupRun({ jobDir, session }) {
+  async function cleanupRun({ jobDir, session, keep = new Set(), othersActive = false }) {
     await closeSession(session);
     const mine = new Set(readJson(path.join(jobDir, 'browser-targets.json'), []));
     // agent-browser's first attach to a Chrome with no ordinary tab also opens
     // an about:blank of its own (probed, 0.38.2): one that appeared during the
     // run and is still blank goes too.
-    const before = readJson(path.join(jobDir, 'browser-before.json'), null);
+    // With other runs at work a new blank may be theirs: it is left to the keeper (extra blanks, once idle).
+    const before = othersActive ? null : readJson(path.join(jobDir, 'browser-before.json'), null);
     if (Array.isArray(before)) {
       const had = new Set(before.map((t) => t.id));
       for (const t of await pageTargets()) if (t.url === 'about:blank' && !had.has(t.id)) mine.add(t.id);
@@ -211,7 +213,7 @@ function createChrome({ port, userDataDir, launch = null, browserCommand = ['age
     const open = new Set((await pageTargets()).map((t) => t.id));
     const closed = [];
     for (const id of mine) {
-      if (open.has(id) && await closeTab(id)) closed.push(id);
+      if (open.has(id) && !keep.has(id) && await closeTab(id)) closed.push(id);
     }
     return { closed };
   }
