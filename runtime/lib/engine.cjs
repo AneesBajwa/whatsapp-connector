@@ -22,6 +22,14 @@
  * to a waiting approval is never handed over (it goes to the approval).
  * config.progress: a status line and page screenshots in the chat while it
  * works (runtime/lib/progress.cjs).
+ *
+ * Quick words (runtime/lib/quick.cjs: "help", "status", "usage") are answered
+ * by the runtime itself, with no model and no daily-cap run, also while a run
+ * works. In a principal's own chat, "status" with tasks running adds a "Stop
+ * one?" poll, and a request that failed for good adds a "Try again?" poll;
+ * the runtime reads their votes from the chat (every 5 s, kept in memory: a
+ * restart forgets them). A "Try again" vote reruns the request as a new job
+ * whose answer goes to the chat as a new message.
  */
 
 const fs = require('fs');
@@ -42,6 +50,12 @@ const { createProgress } = require('./progress.cjs');
 
 const RETRY_DELAY_MS = 30000;
 const STOP_WORDS = /^(stop|cancel|abort|stop it|stop now)[.!]*$/i;
+const { quickCommand, helpText, statusText, usageText, stopPoll } = require('./quick.cjs');
+const POLL_CHECK_MS = 5000;
+const STOP_POLL_MS = 10 * 60000; // a "Stop one?" poll is read for 10 minutes
+const RETRY_POLL_MS = 24 * 3600000; // a "Try again?" poll for a day
+const isPrincipalDm = (request, chat) => / \(allowed sender, principal\)/.test((request && request.from) || '') && !isGroup(chat);
+const senderName = (request) => String((request && request.from) || '').replace(/ \(.*$/, '').trim() || 'the sender';
 // A 1:1 message starting "+ " or "new task:" is a task of its own, run beside the one already working
 // ("+1" is not: it needs the space).
 const PARALLEL = /^\s*(\+\s+\S|new task\s*:)/i;
@@ -75,6 +89,10 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
   const active = new Map(); // chat -> the steerable runs working on it, oldest first
   const parallelOf = new Map(); // job key -> started with "+ " / "new task:" (the request never changes)
   const extraKeys = new Map(); // primary key -> keys a run took over while it worked (steers, a stop)
+  const allRuns = new Map(); // primary key -> { primary, startedAt, label, run }: every run at work, for "status"
+  const pollWatch = []; // { kind: 'stop'|'retry', pollId, jid, at, options, keys|retry }
+  let lastPollCheck = 0;
+  let checkingPolls = false;
 
   const state = () => readJson(paths.state, {});
   const saveState = (s) => { ensureDir(paths.data); writeAtomic(paths.state, JSON.stringify(s, null, 2)); };
@@ -168,6 +186,91 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
   /** What runs one at a time: the chat, or a parallel task on its own (kept through hand-offs and retries). */
   const laneOf = (j) => (isParallel(j) ? `${j.chat}#${j.key}` : j.chat);
 
+  const labelOf = (request) => String((request && request.promptText) || '').replace(/\s+/g, ' ').trim().replace(/^(\+\s+|new task\s*:\s*)/i, '') || 'a voice note or file';
+
+  async function notifyPoll(jid, question, options, name) {
+    const file = path.join(paths.data, 'fixed', `${name}-${Date.now()}.json`);
+    ensureDir(path.dirname(file));
+    fs.writeFileSync(file, JSON.stringify({ question, options }), { mode: 0o600 });
+    const r = await cli(['notify', '--jid', jid, '--poll-file', file]);
+    return r.code === 0 && r.json && r.json.id ? { pollId: r.json.id, jid: r.json.jid || jid } : null;
+  }
+
+  /** A quick word, answered here. True when handled (the job is done). */
+  async function quickAnswer(job, request) {
+    if (job.kind !== 'prompt' || request.forwarded) return false;
+    const cmd = quickCommand(request.promptText);
+    if (!cmd) return false;
+    const principal = isPrincipalDm(request, job.chat);
+    if (cmd === 'usage' && !principal) return false; // the model answers that one
+    const dir = path.join(paths.data, 'fixed');
+    let text;
+    let tasks = [];
+    if (cmd === 'help') {
+      text = helpText({ assistant: connectorConfig.assistantName, principal, browser: config.browser.enabled, mail: !!(config.connectors.enabled || (config.google && config.google.enabled)), routines: true });
+    } else if (cmd === 'usage') {
+      text = usageText({ usage: usage(), caps: config.runsPerDay });
+    } else {
+      tasks = [...allRuns.values()].filter((e) => e.primary.chat === job.chat && !e.run.closed)
+        .sort((a, b) => a.startedAt - b.startedAt)
+        .map((e) => ({ key: e.primary.key, label: e.label, startedAt: e.startedAt, step: e.run.progress ? e.run.progress.steps().slice(-1)[0] : '' }));
+      const queued = queue.list().filter((j) => j.chat === job.chat && j.key !== job.key && !allRuns.has(j.key)).length;
+      text = statusText({ tasks, queued, now: now() });
+    }
+    const r = await replyFixed(job, text, dir);
+    queue.remove(job.key);
+    logRun({ key: job.key, outcome: 'quick', cmd, replyCode: r.code });
+    if (cmd === 'status' && principal && tasks.length && r.code === 0) {
+      const p = stopPoll(tasks);
+      const sent = await notifyPoll(job.chat, p.question, p.options, 'stop-poll');
+      if (sent) pollWatch.push({ kind: 'stop', ...sent, at: now(), options: p.options, keys: tasks.map((t) => t.key) });
+    }
+    return true;
+  }
+
+  /** End one run as if its sender wrote "stop". */
+  function stopRun(key) {
+    const e = allRuns.get(key);
+    if (!e || e.run.closed || e.run.stopJob) return false;
+    e.run.stopJob = e.primary;
+    if (e.run.progress) e.run.progress.note('⏹ Stopping, as you asked');
+    if (e.run.control.stop) e.run.control.stop();
+    return true;
+  }
+
+  /** Votes on the runtime's own polls ("Stop one?", "Try again?"), read from the chat store. */
+  async function checkPolls() {
+    if (checkingPolls || !pollWatch.length || now() - lastPollCheck < POLL_CHECK_MS) return;
+    checkingPolls = true;
+    lastPollCheck = now();
+    try {
+      for (let i = pollWatch.length - 1; i >= 0; i--) {
+        if (now() - pollWatch[i].at > (pollWatch[i].kind === 'stop' ? STOP_POLL_MS : RETRY_POLL_MS)) pollWatch.splice(i, 1);
+      }
+      for (const jid of new Set(pollWatch.map((p) => p.jid))) {
+        const r = await cli(['read', '--jid', jid, '--cached', '--days', '2', '--limit', '200']);
+        if (r.code !== 0 || !r.json || !Array.isArray(r.json.messages)) continue;
+        for (const p of pollWatch.filter((x) => x.jid === jid)) {
+          const m = r.json.messages.find((x) => x.id === p.pollId);
+          const tally = m && m.poll && Array.isArray(m.poll.options) ? m.poll.options : null;
+          const voted = tally ? tally.find((o) => o.votes > 0) : null;
+          if (!voted) continue;
+          pollWatch.splice(pollWatch.indexOf(p), 1);
+          const idx = p.options.indexOf(voted.name);
+          if (p.kind === 'stop') {
+            const key = idx >= 0 && idx < p.keys.length ? p.keys[idx] : null;
+            log(`stop poll: ${key ? (stopRun(key) ? `stopping ${key}` : `${key} already ended`) : 'keep going'}`);
+          } else if (idx === 0) {
+            const t = now();
+            queue.add({ key: `retry__${p.retry.key}__${t}`, kind: 'routine', retry: true, retryOf: p.retry.requestFile, chat: p.retry.chat, promptId: null, routineId: null,
+              text: p.retry.text, notifyTo: p.retry.chat, principalName: p.retry.name, tier: p.retry.tier, receivedAt: t, hops: 0, attempts: config.maxAttempts - 1 });
+            log(`retry poll: trying ${p.retry.key} again`);
+          }
+        }
+      }
+    } catch (e) { log(`polls: ${e.message}`); } finally { checkingPolls = false; }
+  }
+
   function steer() {
     if (!active.size) return;
     for (const j of queue.list()) {
@@ -191,6 +294,11 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
         continue;
       }
       inFlight.add(j.key);
+      const quick = quickCommand(request.promptText);
+      if (quick && !request.forwarded && (quick !== 'usage' || isPrincipalDm(request, j.chat))) {
+        quickAnswer(j, request).catch((e) => log(`quick ${j.key}: ${e.message}`)).finally(() => inFlight.delete(j.key));
+        continue;
+      }
       if (STOP_WORDS.test(String(request.promptText || '').trim())) {
         const ack = { done: false }; // one ✅ for "stop", however many runs it ended
         for (const r of runs) {
@@ -265,6 +373,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     const h = held();
     if (h === 'usage-limit') signalHeld();
     steer(); // first: "stop" works even while runs are held
+    checkPolls();
     if (h) return [];
     const started = [];
     const jobs = queue.list().filter((j) => !inFlight.has(j.key));
@@ -421,7 +530,14 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       if (earlier) fs.writeFileSync(path.join(dir, 'web.json'), JSON.stringify({ ...readJson(path.join(paths.jobs, earlier, 'web.json'), {}), from: earlier }), { mode: 0o600 });
     } catch { /* no jobs folder yet */ }
     const copyReq = (job, name) => copyRequest(dir, job, name);
-    if (primary.kind === 'routine') {
+    if (primary.retry) {
+      fs.writeFileSync(path.join(dir, 'request.md'), [
+        `# ${primary.principalName} asked you to try again`, '',
+        `An earlier run could not finish this request, and ${primary.principalName} tapped "Try again". Do it now. The original message, its chat context and attachments are in original-request.md (read it first). Your reply (the job tool's reply) is sent to ${primary.principalName}'s chat as a new message; there is no message to quote or react to.`, '',
+        '## The request', ...String(primary.text).split('\n').map((l) => `> ${l}`), '',
+      ].join('\n'), { mode: 0o600 });
+      try { if (primary.retryOf && fs.existsSync(primary.retryOf)) copyReq({ requestFile: primary.retryOf }, 'original-request.md'); } catch (e) { log(`retry: ${e.message}`); }
+    } else if (primary.kind === 'routine') {
       fs.writeFileSync(path.join(dir, 'request.md'), [
         `# Routine for ${primary.principalName}`, '',
         `${primary.principalName} set this up to run on a schedule, and it is due now. Do what it says. Your reply (the job tool's reply) is sent to ${primary.principalName}'s chat as a new message; there is no message to quote or react to.`, '',
@@ -455,6 +571,14 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       for (const s of siblings) await cli(['react', '--jid', s.chat, '--id', s.promptId, '--emoji', '✅']);
     } catch (e) { log(`fallback reply failed: ${e.message}`); }
     for (const j of [primary, ...siblings]) queue.remove(j.key);
+    // In a principal's own chat: offer to try again with one tap (not for a retry that failed too).
+    try {
+      const request = primary.kind === 'prompt' ? requestOf(primary) : null;
+      if (fixed.code === 0 && request && isPrincipalDm(request, primary.chat) && !request.forwarded) {
+        const sent = await notifyPoll(primary.chat, 'Try that again?', ['Try again', 'No thanks'], 'retry-poll');
+        if (sent) pollWatch.push({ kind: 'retry', ...sent, at: now(), options: ['Try again', 'No thanks'], retry: { key: primary.key, requestFile: primary.requestFile, chat: primary.chat, text: request.promptText, name: senderName(request), tier: base.tier || null } });
+      }
+    } catch (e) { log(`retry poll: ${e.message}`); }
     if (hooks.onUnfinished) {
       let request = null;
       try { request = requestOf(primary); } catch { /* gone */ }
@@ -472,6 +596,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       logRun({ key: primary.key, ...settled });
       return;
     }
+    if (!siblings.length && await quickAnswer(primary, request)) return;
     const { tier, why } = route({ job: primary, request, config });
     if (usage()[tier] >= config.runsPerDay[tier]) {
       const r = await replyFixed(primary, config.capText, path.join(paths.data, 'fixed'));
@@ -551,6 +676,11 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       steerable && stream ? '- The sender sees what you are doing and may add a message while you work: you will be told about a file `steer-N.md`. Read it and adjust.' : '',
     ].filter(Boolean);
     const liveNote = liveNotes.length ? `\n## While you work\n${liveNotes.join('\n')}\n` : '';
+    // A sender's first message ever (no earlier job for this chat): a one-line hello in the answer.
+    const chatPrefix = `-${String(primary.key).split('__')[0]}__`;
+    let firstTime = false;
+    try { firstTime = primary.kind === 'prompt' && !isGroup(primary.chat) && !request.forwarded && !fs.readdirSync(paths.jobs).some((d) => d !== path.basename(dir) && d.includes(chatPrefix)); } catch { /* no jobs yet */ }
+    const welcomeNote = firstTime ? `\n## First message\nThis is the first time ${senderName(request)} has written to you. Start your reply with one short hello: you are ${connectorConfig.assistantName}, and they can write "help" any time to see what you can do. Then answer.\n` : '';
     // The owner's mail and calendar: a principal's own chat (not a forward) and their routines.
     const connectors = config.connectors.enabled && !isGroup(primary.chat) && !request.forwarded
       && ((principalDm && isPrompt) || primary.kind === 'routine') ? config.connectors.tools : null;
@@ -559,7 +689,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
       assistant: connectorConfig.assistantName, tier, siblings: siblingNames, transcripts, unheard,
       canHandOff: (primary.hops || 0) < config.maxHandoffs, memoryDir, notes: extra.notes,
       routine: primary.kind === 'routine', principal: !!extra.principal, browser: browserMode, noBrowserWhy, canAsk: jobFile.canAsk, repos: jobFile.canCode ? jobFile.repos : null,
-    }) + liveNote + connectorNote, { mode: 0o600 });
+    }) + liveNote + welcomeNote + connectorNote, { mode: 0o600 });
     const prompt = 'A new WhatsApp request is in request.md in your working folder. Handle it as your instructions say, using the job tool.';
     const args = claudeArgs({ tier, model: config.claude.models[tier], prompt, instructionsFile, addDirs: [memoryDir], mcpConfigFile: browser, chrome: browserMode === 'chrome', stream, connectors });
     const env = { ...process.env, BOT_JOB_DIR: dir, BOT_JOB_KEY: sealKey, PATH: `${path.dirname(process.execPath)}:${process.env.PATH || ''}`, ...(canHandOver ? { BOT_VIEW_URL: view.url } : {}) };
@@ -567,6 +697,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     const progress = showProgress ? createProgress({ job: primary, dir, settings: config.progress, cli, log, shots, view: view && view.url }) : null;
     const run = { primary, dir, jobFile, sealKey, control, progress, steers: [], stopJob: null, nextSteer: 0, pending: [], closed: false, taken: new Set() };
     extraKeys.set(primary.key, run.taken);
+    allRuns.set(primary.key, { primary, startedAt: now(), label: primary.retry ? `(again) ${labelOf(request)}` : labelOf(request), run });
     if (steerable && stream) active.set(primary.chat, [...(active.get(primary.chat) || []), run]);
     if (progress) progress.start();
     controls.add(control);
@@ -577,6 +708,7 @@ function createEngine({ root, config, connectorConfig, now = Date.now, log = () 
     } finally {
       controls.delete(control);
       run.closed = true;
+      allRuns.delete(primary.key);
       const left = (active.get(primary.chat) || []).filter((x) => x !== run);
       if (left.length) active.set(primary.chat, left); else active.delete(primary.chat);
       await Promise.all(run.pending);
