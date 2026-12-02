@@ -122,6 +122,8 @@ In owner mode the connector lives inside your own WhatsApp account and only your
 
 **Typing indicator.** `typing --jid <chat> --id <prompt id> [--stop]` shows "typing..." in a chat while an answer is being prepared (bot mode, only for a prompt still open in that chat). It goes only through a running listener: with none it exits 5 at once and never logs in.
 
+**Progress messages.** `progress --jid <chat> --id <prompt id> (--text <t> | --file <image> [--caption <c>] | --edit <id> --text <t>)` posts what a run is doing in the prompt's chat while it works (bot mode, prompt still open; through a running listener only, like `typing`). `--edit` changes only a progress message of that same prompt. The final edit is allowed after the prompt has been answered. Each prompt has a limit (40 sends, 150 edits; images up to 5 MB). Progress messages are left out of `read` output and of the context given with later prompts.
+
 **Messages the assistant starts.** `notify --jid <principal> (--text "..." | --text-file <file> | --poll-file <json>)` sends a message that answers no prompt: a reminder, an approval request, a single-choice poll. It works in bot mode only, and only to a principal's own 1:1 chat, never to a member, a group or anyone else. It is limited by a top-level `proactive` block (optional): `{ "maxPerDay": 20, "quietHours": { "start": "21:00", "end": "07:00" } }`, local time; `"quietHours": null` turns quiet hours off. During quiet hours it exits 4 and sends nothing.
 
 **An assistant that answers.** `runtime/` is a daemon that answers bot-mode prompts with Claude Code, on the machine's Claude subscription, with routines, approvals and per-chat memory: see [runtime/README.md](runtime/README.md).

@@ -41,7 +41,8 @@
  *   node whatsapp-cli.cjs send --jid <jid> --file newsletter.pdf [--caption "..."]
  *   node whatsapp-cli.cjs notify --jid <principal> (--text "..." | --text-file <path> | --poll-file <json>)   (bot mode: the assistant starts a message to a principal; exit 4 in quiet hours)
  *   node whatsapp-cli.cjs self-test (--text "..." | --text-file <path>)   (bot.selfTest only: a test prompt in this account's own chat; through a running listener only)
- *   node whatsapp-cli.cjs typing --jid <chat> --id <prompt id> [--stop]   (bot mode: "typing..." in a chat with an open prompt; through a running listener only, exit 5 without one)
+ *   node whatsapp-cli.cjs typing --jid <chat> --id <prompt id> [--stop]
+ *   node whatsapp-cli.cjs progress --jid <chat> --id <prompt id> (--text "..." [--edit <msg id>] | --file <png|jpg> [--caption "..."])   (bot mode, through a running listener only)   (bot mode: "typing..." in a chat with an open prompt; through a running listener only, exit 5 without one)
  *   node whatsapp-cli.cjs send --jid <jid> --file clip.mp4 --video [--caption "..."]   (a playable video; without --video an .mp4 goes as a file)
  *   node whatsapp-cli.cjs edit --jid <jid> --id <message-id> (--text "..." | --text-file <path>)
  *   node whatsapp-cli.cjs delete --jid <jid> --id <message-id>
@@ -89,7 +90,7 @@ const { createDelivery, ledgerSummary, ledgerReport } = require('../lib/delivery
 const { onCreated } = require('../lib/request-files.cjs');
 
 const ROOT = path.join(__dirname, '..');
-const COMMANDS = ['status', 'pair', 'pair-qr', 'sync', 'chats', 'read', 'search', 'download', 'send', 'edit', 'delete', 'react', 'reply', 'escalate', 'watchlist', 'delivery', 'notify', 'typing', 'self-test'];
+const COMMANDS = ['status', 'pair', 'pair-qr', 'sync', 'chats', 'read', 'search', 'download', 'send', 'edit', 'delete', 'react', 'reply', 'escalate', 'watchlist', 'delivery', 'notify', 'typing', 'self-test', 'progress'];
 const DEFAULT_LOCK_WAIT_S = 120;
 const DEFAULT_SYNC_WAIT_S = 45;
 
@@ -260,7 +261,7 @@ async function main() {
     let reply = await ipc.request(paths.socket, { argv, cwd: process.cwd() });
     // A typing indicator is only worth sending over the live session: never
     // revive a listener or log in just for it.
-    if (!reply && (command === 'typing' || command === 'self-test')) {
+    if (!reply && (command === 'typing' || command === 'self-test' || command === 'progress')) {
       console.error(`${command}: the listener is not running`);
       process.exit(5);
     }
@@ -282,7 +283,10 @@ async function main() {
       process.exit(1);
     }
     const store = createStore(paths.store, { readOnly: true, ...storePollOptions(ROOT) });
-    console.log(JSON.stringify({ ...buildReadResult(store, args.jid, readOptions(args)), cached: true }));
+    // Read only: the bot runtime's progress messages are left out (see `progress`).
+    const book = createStateBook(paths.state);
+    const hide = (m) => book.marked(`progress:${m.id}`);
+    console.log(JSON.stringify({ ...buildReadResult(store, args.jid, { ...readOptions(args), hide }), cached: true }));
     exitWhenFlushed(0);
     return;
   }
@@ -375,7 +379,7 @@ async function main() {
 
     await rt.waitForOpen(90000);
     await rt.waitForSync(seconds(args.syncWait, DEFAULT_SYNC_WAIT_S) * 1000);
-    const needsState = ['react', 'reply', 'escalate', 'watchlist', 'send', 'edit', 'delete', 'notify', 'typing', 'self-test'].includes(command);
+    const needsState = ['react', 'reply', 'escalate', 'watchlist', 'send', 'edit', 'delete', 'notify', 'typing', 'self-test', 'progress'].includes(command);
     let config = needsState ? loadConfig(ROOT, { log }) : null;
     // Self-test outbound lock (lib/selftest.cjs) for every one-shot command, not only those that need the config.
     if (config) installOutboundGuard(rt, config);
@@ -388,7 +392,7 @@ async function main() {
     if (config && needsState) onCreated(createDelivery({ root: ROOT, config, log, standalone: true }).notify);
     const res = await runCommand(rt, command, args, {
       cwd: process.cwd(),
-      book: needsState ? createStateBook(paths.state) : null,
+      book: needsState || command === 'read' ? createStateBook(paths.state) : null,
       config,
       audit: createAudit(paths.audit),
     });
