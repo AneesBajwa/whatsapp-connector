@@ -112,3 +112,21 @@ test('progress: the live link is sent once per task: status lines after a screen
     assert.ok(!sent.slice(1).some((a) => a.includes('--text') && a[a.indexOf('--text') + 1].includes(view) && a[a.indexOf('--edit') + 1] !== 'M1'), 'no other message ever carries it');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('live view: serve mode listens on 127.0.0.1, maps the tailnet port with tailscale serve, links https on the cert name, unmaps at stop', async () => {
+  const calls = [];
+  const lv = createLiveView({ settings: { enabled: true, port: 0, intervalSeconds: 2, linkName: 'serve' }, chromePort: 1, certName: () => 'mac.tail1.ts.net', serve: (port, on) => { calls.push([port, on]); return { ok: true }; } });
+  const r = await lv.start();
+  try {
+    assert.equal(r.ok, true);
+    assert.equal(r.url, 'https://mac.tail1.ts.net:0');
+    assert.deepEqual(calls, [[0, true]]);
+    assert.match(lv.open('/tmp').url, /^https:\/\/mac\.tail1\.ts\.net:0\/v\/[0-9a-f]{32}$/);
+  } finally { lv.stop(); }
+  assert.deepEqual(calls, [[0, true], [0, false]]);
+  const failing = createLiveView({ settings: { enabled: true, port: 0, intervalSeconds: 2, linkName: 'serve' }, chromePort: 1, certName: () => 'mac.tail1.ts.net', serve: () => ({ ok: false, why: 'HTTPS disabled' }) });
+  const f = await failing.start();
+  assert.equal(f.ok, false);
+  assert.match(f.why, /tailscale serve: HTTPS disabled/);
+  assert.equal(failing.open('/tmp'), null);
+});

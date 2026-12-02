@@ -37,8 +37,10 @@ function cdp(wsUrl, method, params = {}, timeoutMs = 5000) {
   });
 }
 
+const TS_BINS = ['tailscale', '/usr/local/bin/tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale'];
+
 function tailscaleIp() {
-  for (const bin of ['tailscale', '/usr/local/bin/tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale']) {
+  for (const bin of TS_BINS) {
     try {
       const ip = execFileSync(bin, ['ip', '-4'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).split('\n')[0].trim();
       if (/^100\.\d+\.\d+\.\d+$/.test(ip)) return ip;
@@ -58,6 +60,30 @@ function tailscaleName() {
     } catch { /* next */ }
   }
   return null;
+}
+
+/** The name Tailscale can issue an HTTPS certificate for (CertDomains: HTTPS enabled on the tailnet), or null. */
+function tailscaleCertName() {
+  for (const bin of TS_BINS) {
+    try {
+      const d = JSON.parse(execFileSync(bin, ['status', '--json'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }));
+      const n = Array.isArray(d.CertDomains) && d.CertDomains[0];
+      return n && /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(n) ? n.toLowerCase() : null;
+    } catch { /* next */ }
+  }
+  return null;
+}
+
+/** `tailscale serve`: https on the tailnet at :port -> http://127.0.0.1:port (on), or that mapping removed (off). */
+function tailscaleServe(port, on) {
+  const args = on ? ['serve', '--bg', `--https=${port}`, `http://127.0.0.1:${port}`] : ['serve', `--https=${port}`, 'off'];
+  for (const bin of TS_BINS) {
+    try { execFileSync(bin, args, { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] }); return { ok: true }; } catch (e) {
+      if (e.code === 'ENOENT') continue;
+      return { ok: false, why: String(e.stderr || e.message).trim().split('\n')[0].slice(0, 200) };
+    }
+  }
+  return { ok: false, why: 'tailscale CLI not found' };
 }
 
 const PAGE = (nonce, everyMs) => `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Live view</title>
@@ -92,11 +118,12 @@ async function captureTab(chromePort, id) {
   return { jpg: Buffer.from(r.data, 'base64'), page };
 }
 
-function createLiveView({ settings, chromePort, host = undefined, linkHost = undefined, log = () => {}, capture = captureTab }) {
+function createLiveView({ settings, chromePort, host = undefined, linkHost = undefined, log = () => {}, capture = captureTab, serve = tailscaleServe, certName = tailscaleCertName }) {
   const runs = new Map(); // token -> { dir, ended, last: { at, jpg, page } }
   const ended = new Set();
   let server = null;
   let base = null;
+  let served = null; // the port `tailscale serve` maps for us, to remove at stop
   const everyMs = Math.max(1, settings.intervalSeconds || 2) * 1000;
 
   async function frame(run) {
@@ -119,7 +146,7 @@ function createLiveView({ settings, chromePort, host = undefined, linkHost = und
     const run = runs.get(m[1]);
     if (!run) { res.writeHead(ended.has(m[1]) ? 410 : 404, { ...headers, ...TEXT }); res.end(ended.has(m[1]) ? 'This run has ended.' : 'Live view: nothing here.'); return; }
     if (!m[2]) {
-      log(`live view: page opened from ${req.socket.remoteAddress}`);
+      log(`live view: page opened from ${String(req.headers['x-forwarded-for'] || req.socket.remoteAddress).split(',')[0].trim()}`);
       const nonce = crypto.randomBytes(12).toString('base64');
       res.writeHead(200, { ...headers, 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': `default-src 'none'; img-src blob:; connect-src 'self'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'` });
       res.end(PAGE(nonce, everyMs));
@@ -149,7 +176,25 @@ function createLiveView({ settings, chromePort, host = undefined, linkHost = und
           : how === 'magicdns' ? tailscaleName()
             : how === 'sslip' && /^100\.\d+\.\d+\.\d+$/.test(addr) ? `${addr.replace(/\./g, '-')}.sslip.io`
               : null;
-      if (!addr) return Promise.resolve({ ok: false, why: 'no Tailscale address (is Tailscale running?)' });
+      //   serve     (default) https://machine.tailnet.ts.net:<port> with a real certificate: `tailscale serve` takes the
+      //             tailnet port and proxies to this server on 127.0.0.1. Chrome insists on https for names (probed: it
+      //             never fell back to http on the sslip link). Needs HTTPS on the tailnet; the name then appears in
+      //             public certificate-transparency logs (the owner agreed, 2026-12-02). Falls back to sslip without it.
+      const cert = host === undefined && linkHost === undefined && how === 'serve' ? certName() : null;
+      if (!addr && !cert) return Promise.resolve({ ok: false, why: 'no Tailscale address (is Tailscale running?)' });
+      if (cert) {
+        return new Promise((resolve) => {
+          server = http.createServer((req, res) => { handle(req, res).catch(() => { try { res.writeHead(500); res.end(); } catch { /* sent */ } }); });
+          server.on('error', (e) => { log(`live view: ${e.message}`); server = null; base = null; resolve({ ok: false, why: e.message }); });
+          server.listen(settings.port, '127.0.0.1', () => {
+            const r = serve(settings.port, true);
+            if (!r.ok) { server.close(); server = null; resolve({ ok: false, why: `tailscale serve: ${r.why}` }); return; }
+            served = settings.port;
+            base = `https://${cert}:${settings.port}`;
+            resolve({ ok: true, url: base });
+          });
+        });
+      }
       return new Promise((resolve) => {
         server = http.createServer((req, res) => { handle(req, res).catch(() => { try { res.writeHead(500); res.end(); } catch { /* sent */ } }); });
         // Who reaches the port at all, apart from this Mac: a link that hangs on another device with no line here never left that device.
@@ -165,7 +210,11 @@ function createLiveView({ settings, chromePort, host = undefined, linkHost = und
         server.listen(settings.port, addr, () => { base = `http://${name || addr}:${server.address().port}`; resolve({ ok: true, url: base }); });
       });
     },
-    stop() { if (server) server.close(); server = null; base = null; },
+    stop() {
+      if (server) server.close();
+      if (served !== null) { const r = serve(served, false); if (!r.ok) log(`live view: could not remove the tailscale serve mapping: ${r.why}`); }
+      server = null; base = null; served = null;
+    },
     /** A link for one run (its job folder), or null when the view is not up. */
     open(dir) {
       if (!base) return null;
@@ -184,4 +233,4 @@ function createLiveView({ settings, chromePort, host = undefined, linkHost = und
   };
 }
 
-module.exports = { createLiveView, tailscaleIp, tailscaleName };
+module.exports = { createLiveView, tailscaleIp, tailscaleName, tailscaleCertName };
