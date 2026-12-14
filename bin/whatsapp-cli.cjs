@@ -72,7 +72,10 @@
  *
  * JSON goes to stdout; diagnostics go to stderr, and connected commands also
  * include a `diag` object in their JSON. Exit codes:
- *   0 ok, 1 error, 2 needs pairing (no linked session, or logged out).
+ *   0 ok, 1 error, 2 needs pairing (no linked session, or logged out),
+ *   3 blocked by the kill switch (a KILL_SWITCH file in the connector folder;
+ *   see kill-switch.sh), 4 quiet hours (notify), 5 no listener (typing,
+ *   progress, self-test).
  */
 
 'use strict';
@@ -98,6 +101,9 @@ const ROOT = path.join(__dirname, '..');
 const COMMANDS = ['status', 'pair', 'pair-qr', 'sync', 'chats', 'read', 'search', 'download', 'send', 'edit', 'delete', 'react', 'reply', 'escalate', 'watchlist', 'delivery', 'notify', 'typing', 'self-test', 'progress', 'poll'];
 const DEFAULT_LOCK_WAIT_S = 120;
 const DEFAULT_SYNC_WAIT_S = 45;
+const KILL_SWITCH_FILE = 'KILL_SWITCH';
+const KILL_SWITCH_COMMANDS = ['send', 'reply', 'edit', 'notify', 'poll', 'progress', 'self-test'];
+const EXIT_KILL_SWITCH = 3;
 
 function log(...args) {
   console.error('[wa]', ...args);
@@ -227,6 +233,17 @@ async function main() {
     process.exit(1);
   }
   const paths = kitPaths(ROOT);
+
+  // Kill switch: while a KILL_SWITCH file exists in the connector folder, no
+  // command posts text or media. Checked here, before the listener is asked,
+  // so it takes effect at once with no restart. Reads, status, delete (to
+  // clean up) and reactions still work; the listener keeps running.
+  if (KILL_SWITCH_COMMANDS.includes(command) && fs.existsSync(path.join(ROOT, KILL_SWITCH_FILE))) {
+    console.error(`error: the messaging kill switch is on (${KILL_SWITCH_FILE}); ${command} blocked. Turn it off with ./kill-switch.sh off`);
+    console.log(JSON.stringify({ sent: false, blocked: true, reason: 'kill_switch_on' }));
+    exitWhenFlushed(EXIT_KILL_SWITCH);
+    return;
+  }
 
   // Search reads the store alone: no session, no lock, no network.
   if (command === 'search') {

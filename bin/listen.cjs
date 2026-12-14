@@ -354,7 +354,7 @@ async function main() {
       health.check(); // on demand: an outage alert is never later than this
       const connected = rt.connectionState === 'open';
       const body = {
-        connected, me: rt.me(), listener: listenerInfo(), diag: rt.diag,
+        connected, proxyConfigured: rt.proxyConfigured, me: rt.me(), listener: listenerInfo(), diag: rt.diag,
         mode: config.mode,
         assistantName: config.assistantName,
         ...(config.mode === 'bot' && config.bot ? { allowedSenders: config.bot.allowedSenders.length } : {}),

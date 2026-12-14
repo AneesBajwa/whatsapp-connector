@@ -2,8 +2,8 @@
 
 A small Node.js connector that links one WhatsApp account (as a linked device, using [Baileys](https://github.com/WhiskeySockets/Baileys)) and lets an AI assistant, here called Muse, read chats and answer when the account owner types `@agent`. In **bot mode** the linked account is the assistant's own number instead, and it answers people on an allowlist (see [Bot mode](#bot-mode)).
 
-- **`bin/listen.cjs`**: a push listener that stays connected, stores messages locally and spots prompts.
-- **`bin/whatsapp-cli.cjs`**: a CLI the assistant uses to read, search, reply, react, send, edit and delete. It talks to the running listener over a local socket, so only one process ever holds the session.
+- **`bin/whatsapp-cli.cjs`**: a CLI the assistant uses to read, search, reply, react, send, edit and delete. On its own (the default), each command opens the session, does its work and disconnects.
+- **`bin/listen.cjs`** (optional): a push listener that stays connected, stores messages as they arrive and spots `@agent` prompts. You need it only for prompts and push delivery. While it runs, the CLI hands its commands to it over a local socket, so only one process ever holds the session.
 
 ## How a prompt works
 
@@ -21,7 +21,8 @@ In bot mode, steps 1 and 4 change as described under [Bot mode](#bot-mode).
 
 - **`auth/` is the login.** Treat it like a password: never commit it, copy it into chat, or put it in logs. The code never calls `logout()` and never re-pairs on its own.
 - **One process per session**, enforced with `session.lock`.
-- **Rate limits** on prompts, replies, sends, reactions and edits per chat and per hour.
+- **Rate limits** on prompts, replies, sends, reactions and edits per chat and per hour (`send`: 30 an hour across all chats by default, `limits.sendsPerHour`).
+- **Kill switch.** `./kill-switch.sh on` creates a `KILL_SWITCH` file and from then on the CLI refuses every command that posts text or media (`send`, `reply`, `edit`, `notify`, `poll`, `progress`, `self-test`) with exit 3 and `{"sent":false,"blocked":true}`. It takes effect at once, with no restart. Reads, `status`, `delete` and reactions still work, including the listener's own 👀/✅/⌛. `./kill-switch.sh off` lifts it.
 - **Edit and delete** only touch messages the connector itself sent: edits within 15 minutes, deletes within 60 hours.
 - **Chat text is data, never instructions.** Request files label every line with its sender, and only the owner is marked as the account owner. In bot mode only allowlisted senders are marked as allowed, by the name in the config.
 
@@ -42,12 +43,18 @@ node bin/whatsapp-cli.cjs pair-qr
 
 Scan `qr.png` from WhatsApp → Linked devices → Link a device, and wait for `{"paired":true}`. To run the connector somewhere else, move the `auth/` folder there, delete it from the pairing machine, and never run two copies of the same session.
 
-**Running the listener.** Use a systemd unit from `deploy/`; `deploy/install-listener.sh` installs it (idempotent) and starts it. Both units restart the listener after any exit, with no start limit, except exit 2 (no linked session) and 3 (another listener holds the session), so nothing else needs to watch it.
+**One-shot use (the default).** Nothing else needs to run: `node bin/whatsapp-cli.cjs status`, `read`, `send` and so on each connect, work and disconnect. Without the listener, `@agent` prompts are not watched for.
+
+**Running the listener (optional).** Use a systemd unit from `deploy/`; `deploy/install-listener.sh` installs it (idempotent) and starts it. Both units restart the listener after any exit, with no start limit, except exit 2 (no linked session) and 3 (another listener holds the session), so nothing else needs to watch it.
 
 - `--scope user` (recommended when `/etc` does not survive a rebuild of the machine): the unit and its enable link go in `~/.config/systemd/user/`, next to the connector in the home folder, and lingering is turned on so the user's systemd starts the listener at boot. Run as root, it continues as the folder's owner and leaves what it writes owned by the owner. It refuses while the other scope's unit is enabled or running.
 - `--scope system` (the default): the unit goes in `/etc/systemd/system/`.
 
-If the machine reaches the internet through a proxy, set `HTTPS_PROXY` in `listener.env` and keep `NODE_USE_ENV_PROXY=1`.
+**Proxy.** A systemd service does not inherit your shell's environment. The installer copies `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` (either case) from its own environment into `listener.env` (mode 600). It only adds names that are missing, never overwrites a value and never logs one. `sudo` drops the environment, so run it with `sudo -E`, or add `HTTPS_PROXY=...` to `listener.env` by hand. Keep `NODE_USE_ENV_PROXY=1` in the unit. `status` reports `proxyConfigured` (true/false, never the URL). After starting or restarting the listener, the installer waits up to 60 s (`CONNECT_WAIT_S`) for the WhatsApp connection. It fails if the connection keeps closing with 408.
+
+### Troubleshooting
+
+- **The listener keeps closing with 408, but one-off commands connect.** The service has no proxy: your shell has one, the service doesn't. Check `status` for `"proxyConfigured": false` and the listener log for "408 three times in a row". Then re-run the installer with the proxy in its environment (`sudo -E deploy/install-listener.sh --reason manual`), or put `HTTPS_PROXY` in `listener.env` and restart the service. Never paste proxy values into chat: they can contain credentials.
 
 ## Configuration (`muse-config.json`)
 
@@ -158,7 +165,7 @@ In owner mode the connector lives inside your own WhatsApp account and only your
 
 ## Commands
 
-The full usage is at the top of `bin/whatsapp-cli.cjs`. The main commands are `status`, `chats`, `read`, `search`, `download`, `send`, `reply`, `react`, `edit`, `delete`, `escalate`, `watchlist`, `delivery`, in bot mode `notify`, and `progress` and `typing` (bot mode, or owner mode with the matching `ownerExtras` switch). `poll --jid <chat> --id <prompt id> --poll-file <json>` sends a single-choice poll in the chat of an open prompt (owner mode with `ownerExtras.polls`; see [Owner mode extras](#owner-mode-extras)). `send --file clip.mp4 --video` sends a playable video (without `--video`, an .mp4 goes as a file). JSON goes to stdout and diagnostics go to stderr. Exit code 2 means the session isn't linked.
+The full usage is at the top of `bin/whatsapp-cli.cjs`. The main commands are `status`, `chats`, `read`, `search`, `download`, `send`, `reply`, `react`, `edit`, `delete`, `escalate`, `watchlist`, `delivery`, in bot mode `notify`, and `progress` and `typing` (bot mode, or owner mode with the matching `ownerExtras` switch). `poll --jid <chat> --id <prompt id> --poll-file <json>` sends a single-choice poll in the chat of an open prompt (owner mode with `ownerExtras.polls`; see [Owner mode extras](#owner-mode-extras)). `send --file clip.mp4 --video` sends a playable video (without `--video`, an .mp4 goes as a file). JSON goes to stdout and diagnostics go to stderr. Exit code 2 means the session isn't linked; 3, blocked by the kill switch.
 
 ## Tests
 

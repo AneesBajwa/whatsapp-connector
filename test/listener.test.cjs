@@ -55,7 +55,30 @@ test('listener: send goes out over the listener\'s connection', () => withListen
   assert.equal(kit.count('socket'), 1);
 }));
 
-test('listener: pairing is refused while the listener holds the session', () => withListener({}, async (kit) => {
+test('listener: status says whether a proxy is configured (the harness sets none), never the URL', () => withListener({}, async (kit) => {
+  const r = await cliAsync(kit, ['status']);
+  assert.equal(r.result.proxyConfigured, false);
+}));
+
+test('kill switch: while KILL_SWITCH exists, sending commands are refused (exit 3) and nothing goes out; reads still work', () => withListener({}, async (kit) => {
+  fs.writeFileSync(kit.path('KILL_SWITCH'), 'test\n');
+  for (const args of [['send', '--jid', GROUP, '--text', 'hello'], ['reply', '--jid', GROUP, '--id', 'P1', '--text', 'hi'], ['edit', '--jid', GROUP, '--id', 'M1', '--text', 'x']]) {
+    const r = await cliAsync(kit, args);
+    assert.equal(r.exit, 3, `${args[0]} blocked`);
+    assert.equal(r.result.blocked, true);
+    assert.equal(r.result.reason, 'kill_switch_on');
+    assert.match(r.stderr, /kill switch is on/);
+  }
+  assert.equal(kit.sends().length, 0);
+  assert.equal((await cliAsync(kit, ['status'])).exit, 0);
+  assert.equal((await cliAsync(kit, ['read', '--jid', GROUP, '--no-backfill'])).exit, 0);
+  fs.unlinkSync(kit.path('KILL_SWITCH'));
+  const sent = await cliAsync(kit, ['send', '--jid', GROUP, '--text', 'hello']);
+  assert.equal(sent.exit, 0);
+  assert.equal(kit.sends().length, 1);
+}));
+
+test('listener: pairing is refused while the listener holds the session',() => withListener({}, async (kit) => {
   const r = await cliAsync(kit, ['pair-qr']);
   assert.equal(r.exit, 1);
   assert.match(r.stderr, /listener/);

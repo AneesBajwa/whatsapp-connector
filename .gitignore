@@ -20,6 +20,7 @@ audit.log
 session.lock
 listener.sock
 listener.autostart
+KILL_SWITCH
 .listener-revive-at
 deploy/.listener-scope
 deploy/.install-listener.*

@@ -46,7 +46,16 @@
 # ~/.config/systemd/user in user scope), USER_UNIT_DIR (the owner's
 # ~/.config/systemd/user, checked in system scope), SYSTEMCTL (default
 # systemctl), LOGINCTL (default loginctl), RUNUSER (default runuser),
-# SOCKET_WAIT_S (default 45), USER_MANAGER_WAIT_S (default 15).
+# SOCKET_WAIT_S (default 45), USER_MANAGER_WAIT_S (default 15),
+# CONNECT_WAIT_S (default 60; 0 skips the WhatsApp connection check).
+#
+# Proxy: a systemd service does not inherit the shell's environment, so a
+# proxy the shell has is invisible to the listener, which then closes with
+# 408 over and over while one-off CLI checks connect fine. This script copies
+# HTTPS_PROXY/HTTP_PROXY/ALL_PROXY (either case) from its own environment
+# into listener.env (mode 600), only for names not already there; it never
+# overwrites a value and never logs one. sudo drops the environment unless
+# run with sudo -E.
 
 set -uo pipefail
 
@@ -57,6 +66,9 @@ LOGINCTL="${LOGINCTL:-loginctl}"
 LOG="$ROOT/deploy/install-listener.log"
 SOCKET="$ROOT/listener.sock"
 SOCKET_WAIT_S="${SOCKET_WAIT_S:-45}"
+CONNECT_WAIT_S="${CONNECT_WAIT_S:-60}"
+ENV_FILE="$ROOT/listener.env"
+PROXY_VARS=(HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy)
 USER_MANAGER_WAIT_S="${USER_MANAGER_WAIT_S:-15}"
 # runuser is in /usr/sbin, which a boot hook's or cron's PATH may not include.
 if [ -z "${RUNUSER:-}" ]; then
@@ -96,7 +108,7 @@ OWNER_HOME="$(getent passwd "$OWNER" 2>/dev/null | cut -d: -f6 || true)"
 # Root running for a folder someone else owns: what it leaves in the folder
 # must stay the owner's, or a later run as the owner (user scope) cannot use it.
 AS_OWNER=()
-STATE_FILES=("$ROOT/deploy/.install-listener.lock" "$FAILURE_STATE" "$DIFFERS_STATE" "$ROOT/deploy/.install-listener.stamp" "$LOG" "$SCOPE_FILE")
+STATE_FILES=("$ROOT/deploy/.install-listener.lock" "$FAILURE_STATE" "$DIFFERS_STATE" "$ROOT/deploy/.install-listener.stamp" "$LOG" "$SCOPE_FILE" "$ENV_FILE")
 own_state() { local f; for f in "${STATE_FILES[@]}"; do if [ -e "$f" ]; then chown "$OWNER" "$f" 2>/dev/null || true; fi; done; }
 if [ "$(id -u)" = 0 ] && [ "$OWNER_UID" != 0 ]; then
   if command -v "$RUNUSER" >/dev/null 2>&1; then AS_OWNER=("$RUNUSER" -u "$OWNER" --); fi
@@ -114,7 +126,7 @@ if [ "$SCOPE" = user ] && [ "$(id -u)" = 0 ] && [ "$OWNER_UID" != 0 ]; then
     "$LOGINCTL" enable-linger "$OWNER" >/dev/null 2>&1 || true
   fi
   exec "${AS_OWNER[@]}" env HOME="$OWNER_HOME" XDG_RUNTIME_DIR="/run/user/$OWNER_UID" \
-    PATH="$PATH" SYSTEMCTL="$SYSTEMCTL" LOGINCTL="$LOGINCTL" SOCKET_WAIT_S="$SOCKET_WAIT_S" USER_MANAGER_WAIT_S="$USER_MANAGER_WAIT_S" \
+    PATH="$PATH" SYSTEMCTL="$SYSTEMCTL" LOGINCTL="$LOGINCTL" SOCKET_WAIT_S="$SOCKET_WAIT_S" USER_MANAGER_WAIT_S="$USER_MANAGER_WAIT_S" CONNECT_WAIT_S="$CONNECT_WAIT_S" \
     ${UNIT_DIR:+UNIT_DIR="$UNIT_DIR"} bash "${BASH_SOURCE[0]}" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"} --scope user
 fi
 USER_UNIT_DIR="${USER_UNIT_DIR:-$OWNER_HOME/.config/systemd/user}"
@@ -218,6 +230,28 @@ if printf '%s\n' "$UNIT_TEXT" | grep -Eq "$PLACEHOLDER"; then
   printf '%s\n' "$UNIT_TEXT" | grep -Eq "$PLACEHOLDER" && fail "could not fill every <...> value in $SRC"
 fi
 
+# The proxy this script was run with, into listener.env (see the top). Names
+# already in the file are left alone; values are never logged.
+ENV_CHANGED=0
+for var in "${PROXY_VARS[@]}"; do
+  val="${!var:-}"
+  [ -n "$val" ] || continue
+  grep -q "^$var=" "$ENV_FILE" 2>/dev/null && continue
+  # systemd reads this file itself: a value it would parse differently is left to a person.
+  case "$val" in
+    *[[:space:]\'\"\\\$]*) log "warning: $var has spaces, quotes, \\ or \$ in it; not copied into listener.env (add it by hand)"; continue ;;
+  esac
+  if [ ! -e "$ENV_FILE" ]; then
+    ( umask 077; : > "$ENV_FILE" ) || fail "could not create $ENV_FILE"
+  fi
+  chmod 600 "$ENV_FILE" 2>/dev/null || fail "could not make $ENV_FILE private (chmod 600)"
+  # A last line without its newline must not run into the one added here.
+  if [ -s "$ENV_FILE" ] && [ -n "$(tail -c1 "$ENV_FILE")" ]; then printf '\n' >> "$ENV_FILE"; fi
+  printf '%s=%s\n' "$var" "$val" >> "$ENV_FILE" || fail "could not write $ENV_FILE"
+  ENV_CHANGED=1
+done
+proxy_in_env_file() { grep -Eq "^($(IFS='|'; echo "${PROXY_VARS[*]}"))=." "$ENV_FILE" 2>/dev/null; }
+
 RESTART=0
 if [ ! -f "$DEST" ]; then
   if [ "$SCOPE" = user ]; then CHANGED+=("the unit file was not installed in $UNIT_DIR yet")
@@ -259,12 +293,17 @@ if ! "${SC[@]}" is-active --quiet "$UNIT"; then
   touch "$STAMP"; sleep 1
   # 9>&-: the service must not inherit this script's lock.
   "${SC[@]}" start "$UNIT" 9>&- || fail "systemctl start $UNIT failed"
+  [ "$ENV_CHANGED" = 1 ] && CHANGED+=("the proxy was copied into listener.env")
   STARTED=1
-elif [ "$RESTART" = 1 ]; then
+elif [ "$RESTART" = 1 ] || [ "$ENV_CHANGED" = 1 ]; then
   touch "$STAMP"; sleep 1
   "${SC[@]}" try-restart "$UNIT" 9>&- || fail "systemctl try-restart $UNIT failed"
-  CHANGED+=("the service was restarted to apply the new unit")
+  [ "$RESTART" = 1 ] && CHANGED+=("the service was restarted to apply the new unit")
+  [ "$ENV_CHANGED" = 1 ] && CHANGED+=("the service was restarted to pick up the proxy now in listener.env")
   STARTED=1
+fi
+if [ "$STARTED" = 1 ] && ! proxy_in_env_file; then
+  log "warning: no proxy in this script's environment or in listener.env; if this machine reaches the internet through a proxy, the listener will keep closing with 408. Re-run with the proxy in the environment (sudo -E) or add HTTPS_PROXY to listener.env by hand."
 fi
 
 if [ "$CLI_FALLBACK" = 1 ]; then
@@ -289,6 +328,35 @@ for _ in $(seq 1 "$SOCKET_WAIT_S"); do
   sleep 1
 done
 socket_up || fail "the service started but listener.sock did not appear within ${SOCKET_WAIT_S}s"
+
+# A socket means the process runs, not that WhatsApp is connected: a listener
+# without the proxy 408-loops with its socket up. Asked over the socket
+# directly, never through the CLI (whose fallback could run this script again).
+listener_status() {
+  [ -n "$NODE" ] || return 0
+  "$NODE" -e 'require(process.argv[1]).request(process.argv[2], { argv: ["status"] }, { timeoutMs: 10000 })
+    .then((r) => console.log(JSON.stringify((r && r.out && r.out[0]) || {})))' \
+    "$ROOT/lib/ipc.cjs" "$SOCKET" 2>/dev/null 9>&- || true
+}
+if [ "$STARTED" = 1 ] && [ "$CONNECT_WAIT_S" -gt 0 ] 2>/dev/null; then
+  CONNECTED=0 LAST_STATUS="" WAITED=0
+  while [ "$WAITED" -lt "$CONNECT_WAIT_S" ]; do
+    LAST_STATUS="$(listener_status)"
+    if printf '%s' "$LAST_STATUS" | grep -q '"connected":true'; then CONNECTED=1; break; fi
+    sleep 3; WAITED=$((WAITED + 3))
+  done
+  if [ "$CONNECTED" = 0 ]; then
+    if printf '%s' "$LAST_STATUS" | grep -Eq '"closeCodes":\[[^]]*\b408\b'; then
+      NOPROXY=""
+      printf '%s' "$LAST_STATUS" | grep -q '"proxyConfigured":false' && NOPROXY=" and the listener has no proxy configured"
+      fail "the listener runs but did not connect to WhatsApp within ${CONNECT_WAIT_S}s: it keeps closing with 408${NOPROXY}. If this machine reaches the internet through a proxy, put HTTPS_PROXY in listener.env (or re-run this script with the proxy in its environment, sudo -E) and restart the service."
+    fi
+    # Anything else (a slow connect, a brief outage) is left to the listener's
+    # own retries and outage alert; the service itself is up.
+    log "warning: the listener runs but was not connected to WhatsApp after ${CONNECT_WAIT_S}s; it keeps retrying. Details: $JOURNAL"
+    CHANGED+=("not connected to WhatsApp yet after ${CONNECT_WAIT_S}s (the listener keeps retrying)")
+  fi
+fi
 rm -f "$FAILURE_STATE"
 
 TOOK=$(( $(date +%s) - T0 ))
